@@ -4,12 +4,7 @@ require_once __DIR__ . '/../../backend/core/db.php';
 require_once __DIR__ . '/../../backend/core/session.php';
 require_once __DIR__ . '/../../backend/core/functions.php';
 
-// MAIN WEBSITE GATE: dapat naka-login (register/login) bago makapasok
-if (!isLoggedIn()) {
-    header('Location: ' . SITE_URL . '/auth/welcome.php?redirect=' . urlencode($_SERVER['REQUEST_URI'] ?? '/hotel/about.php'));
-    exit;
-}
-
+// Public Website: Visitors can view About Us freely without logging in
 releaseReadOnlySession();
 
 $hotelName = getSetting('hotel_name', 'Marvelous Hotel');

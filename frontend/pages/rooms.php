@@ -4,15 +4,11 @@ require_once __DIR__ . '/../../backend/core/db.php';
 require_once __DIR__ . '/../../backend/core/session.php';
 require_once __DIR__ . '/../../backend/core/functions.php';
 
-// MAIN WEBSITE GATE: dapat naka-login (register/login) bago makapasok
-if (!isLoggedIn()) {
-    header('Location: ' . SITE_URL . '/auth/welcome.php?redirect=' . urlencode($_SERVER['REQUEST_URI'] ?? '/hotel/rooms.php'));
-    exit;
-}
-
+// Public Website: Visitors can view all rooms freely; account required only when booking
 releaseReadOnlySession();
 
 throttleStaleBookingSweep(24, 15);
+ensureBookingPricingAndExtrasSchema();
 
 $hotelName = getSetting('hotel_name', 'Marvelous Hotel');
 
@@ -129,7 +125,8 @@ $currentKyc = isLoggedIn() ? getUserKycStatus(currentUserId()) : null;
               <i class="fa-solid fa-chevron-down nav-user-chevron"></i>
             </a>
           <?php else: ?>
-            <a href="auth/login.php" class="btn btn-gold btn-sm"><i class="fa-solid fa-user"></i> <span class="nav-btn-text">Login</span></a>
+            <a href="auth/login.php" class="btn btn-ghost btn-sm">Log In</a>
+            <a href="auth/register.php" class="btn btn-gold btn-sm"><i class="fa-solid fa-user-plus"></i> <span class="nav-btn-text">Register</span></a>
             <button class="nav-menu-btn" id="navMenuBtn" aria-label="Open Navigation Menu" title="Navigation Menu" aria-expanded="false">
               <i class="fa-solid fa-bars"></i>
             </button>
@@ -245,6 +242,7 @@ $currentKyc = isLoggedIn() ? getUserKycStatus(currentUserId()) : null;
     </div>
     <script>
       function roomsQuickAvailability() {
+        const isGuestLoggedIn = <?= isLoggedIn() ? 'true' : 'false' ?>;
         return {
           roomId: '',
           checkIn: '<?= h($hasValidDateFilter ? $checkInFilter : date('Y-m-d')) ?>',
@@ -262,13 +260,16 @@ $currentKyc = isLoggedIn() ? getUserKycStatus(currentUserId()) : null;
               const res = await window.HotelAPI.checkAvailability(this.roomId, this.checkIn, this.checkOut);
               const d = res.data || {};
               const q = d.quote || {};
+              const relBook = `user/booking.php?room_id=${encodeURIComponent(this.roomId)}&check_in=${encodeURIComponent(this.checkIn)}&check_out=${encodeURIComponent(this.checkOut)}`;
               this.result = {
                 available: !!d.available,
                 message: d.available
-                  ? `${d.room.name} is AVAILABLE for ${q.nights} night(s) — Total: ${q.formatted_total}`
+                  ? `${d.room.name} is AVAILABLE for ${q.nights} night(s) — Fixed Total: ${q.formatted_total}`
                   : (d.reason || 'Room is not available on those dates.'),
                 quoteTotal: q.formatted_total || '',
-                bookUrl: d.room ? `${d.room.book_url}&check_in=${encodeURIComponent(this.checkIn)}&check_out=${encodeURIComponent(this.checkOut)}` : ''
+                bookUrl: isGuestLoggedIn
+                  ? (d.room ? `${d.room.book_url}&check_in=${encodeURIComponent(this.checkIn)}&check_out=${encodeURIComponent(this.checkOut)}` : relBook)
+                  : `auth/welcome.php?redirect=${encodeURIComponent(relBook)}`
               };
             } catch (e) {
               this.result = { available: false, message: e.message || 'Could not verify availability.' };
@@ -279,6 +280,18 @@ $currentKyc = isLoggedIn() ? getUserKycStatus(currentUserId()) : null;
         };
       }
     </script>
+
+    <!-- Room Status Color Legend -->
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:16px;padding:10px 16px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);font-size:0.8rem;">
+      <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;">
+        <span style="color:#86efac;font-weight:600;"><i class="fa-solid fa-circle" style="color:#22c55e;font-size:0.6rem;margin-right:5px;"></i> Green = Available</span>
+        <span style="color:#fca5a5;font-weight:600;"><i class="fa-solid fa-circle" style="color:#ef4444;font-size:0.6rem;margin-right:5px;"></i> Red = Booked by Others</span>
+        <span style="color:#e2e8f0;font-weight:600;"><i class="fa-solid fa-circle" style="color:#94a3b8;font-size:0.6rem;margin-right:5px;"></i> Gray = Your Booking</span>
+      </div>
+      <?php if (!isLoggedIn()): ?>
+        <span style="color:var(--gold);font-size:0.78rem;"><i class="fa-solid fa-user-lock"></i> Create a free account or log in to book a room</span>
+      <?php endif; ?>
+    </div>
 
     <!-- Rooms List -->
     <div class="rooms-grid">
@@ -293,8 +306,9 @@ $currentKyc = isLoggedIn() ? getUserKycStatus(currentUserId()) : null;
           $amenities = safeJson($r['amenities']);
           $occ = getRoomOccupancyStatus((int)$r['id'], $r['status'], $allBookingsMap[(int)$r['id']] ?? []);
           $isDorm = strcasecmp((string)($r['type_name'] ?? ''), 'Dormitory') === 0;
+          $cardStateCls = $occ['card_state_class'] ?? 'room-state-green';
         ?>
-          <div class="room-card">
+          <div class="room-card <?= h($cardStateCls) ?>">
             <div class="room-card-img">
               <img src="<?= roomThumbUrl($r['thumbnail']) ?>" loading="lazy" decoding="async" onerror="this.src='frontend/assets/images/rooms/default-room.jpg'">
               <div class="room-card-badge">
@@ -312,13 +326,21 @@ $currentKyc = isLoggedIn() ? getUserKycStatus(currentUserId()) : null;
               </div>
               <p style="font-size:0.8rem;color:var(--text-muted);margin-bottom:8px;">Floor <?= $r['floor'] ?> · Up to <?= $r['capacity'] ?> Pax</p>
               
-              <?php if ($occ['state'] === 'occupied'): ?>
-                <div style="font-size:0.75rem;color:#f87171;background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.25);border-radius:6px;padding:5px 9px;margin-bottom:10px;display:flex;align-items:center;gap:6px;">
-                  <i class="fa-solid fa-bed"></i> Currently occupied until <?= formatDate($occ['current_until']) ?>. Advance bookings open!
+              <?php if ($occ['state'] === 'booked_by_me'): ?>
+                <div class="room-status-banner room-status-banner-gray">
+                  <i class="fa-solid fa-user-check"></i> Your Booking (<?= formatDate($occ['next_booking']['check_in'], 'M d') ?> – <?= formatDate($occ['next_booking']['check_out'], 'M d') ?>)
+                </div>
+              <?php elseif ($occ['state'] === 'occupied'): ?>
+                <div class="room-status-banner room-status-banner-red">
+                  <i class="fa-solid fa-bed"></i> Booked until <?= formatDate($occ['current_until']) ?>. Advance bookings open!
                 </div>
               <?php elseif ($occ['state'] === 'reserved'): ?>
-                <div style="font-size:0.75rem;color:#fbbf24;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.25);border-radius:6px;padding:5px 9px;margin-bottom:10px;display:flex;align-items:center;gap:6px;">
-                  <i class="fa-solid fa-calendar-check"></i> Booked <?= formatDate($occ['next_booking']['check_in'], 'M d') ?> – <?= formatDate($occ['next_booking']['check_out'], 'M d') ?>. Other dates available!
+                <div class="room-status-banner room-status-banner-red">
+                  <i class="fa-solid fa-calendar-xmark"></i> Booked <?= formatDate($occ['next_booking']['check_in'], 'M d') ?> – <?= formatDate($occ['next_booking']['check_out'], 'M d') ?>. Other dates available!
+                </div>
+              <?php else: ?>
+                <div class="room-status-banner room-status-banner-green">
+                  <i class="fa-solid fa-circle-check"></i> Available for instant booking
                 </div>
               <?php endif; ?>
 
@@ -337,8 +359,12 @@ $currentKyc = isLoggedIn() ? getUserKycStatus(currentUserId()) : null;
                   <a href="user/profile.php" class="btn btn-sm" style="background:rgba(234,179,8,0.15);color:#fde047;border:1px solid rgba(234,179,8,0.35);" title="You must verify your ID before booking">
                     <i class="fa-solid fa-id-card"></i> Verify ID to Book
                   </a>
+                <?php elseif (!isLoggedIn()): ?>
+                  <a href="auth/welcome.php?redirect=<?= urlencode('user/booking.php?room_id='.$r['id'].$bookQueryExtra) ?>" class="btn btn-gold btn-sm" title="Create an account or log in first to book">
+                    Select &amp; Book
+                  </a>
                 <?php else: ?>
-                  <a href="<?= isLoggedIn() ? 'user/booking.php?room_id='.$r['id'].$bookQueryExtra : 'auth/login.php?redirect='.urlencode('user/booking.php?room_id='.$r['id'].$bookQueryExtra) ?>" class="btn btn-gold btn-sm">
+                  <a href="user/booking.php?room_id=<?= $r['id'].$bookQueryExtra ?>" class="btn btn-gold btn-sm">
                     Select &amp; Book
                   </a>
                 <?php endif; ?>

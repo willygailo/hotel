@@ -9,6 +9,7 @@ releaseReadOnlySession();
 
 // Throttled periodic housekeeping: cancel stale unpaid bookings & auto-release expired stays
 throttleStaleBookingSweep(24, 15);
+ensureBookingPricingAndExtrasSchema();
 
 $staffId = currentUserId();
 ensureTempCredentialSchema();
@@ -131,6 +132,22 @@ $occupiedRooms   = (int)(dbRow("
        OR EXISTS (SELECT 1 FROM bookings b WHERE b.room_id = r.id AND b.status = 'checked_in')
 ")['cnt'] ?? 0);
 
+// Hotel Revenue & Report Counters for Staff Dashboard
+$staffReportStats = dbRow("
+    SELECT
+        COUNT(*) AS total_bookings,
+        SUM(CASE WHEN status IN ('checked_in', 'checked_out') OR checked_in_at IS NOT NULL THEN 1 ELSE 0 END) AS book_in_cnt,
+        SUM(CASE WHEN status = 'checked_out' OR checked_out_at IS NOT NULL THEN 1 ELSE 0 END) AS check_out_cnt
+    FROM bookings
+") ?: ['total_bookings' => 0, 'book_in_cnt' => 0, 'check_out_cnt' => 0];
+
+$staffRevStats = dbRow("
+    SELECT
+        COALESCE(SUM(CASE WHEN status = 'verified' THEN amount ELSE 0 END), 0) AS total_revenue,
+        COALESCE(SUM(CASE WHEN status = 'verified' AND DATE(COALESCE(verified_at, created_at)) = CURDATE() THEN amount ELSE 0 END), 0) AS today_revenue
+    FROM payments
+") ?: ['total_revenue' => 0, 'today_revenue' => 0];
+
 $GLOBALS['pendingBookings'] = $pendingBookings;
 $GLOBALS['pendingPayments'] = $pendingPayments;
 
@@ -236,6 +253,60 @@ $pendingList = dbRows("
           <div class="stat-info">
             <div class="stat-value"><?= $occupiedRooms ?></div>
             <div class="stat-label">Currently Occupied Rooms</div>
+          </div>
+        </div>
+        <div class="stat-card" style="border-color:rgba(34,197,94,0.4);">
+          <div class="stat-icon green"><i class="fa-solid fa-sack-dollar"></i></div>
+          <div class="stat-info">
+            <div class="stat-value" style="color:#4ade80;"><?= formatCurrency((float)($staffRevStats['total_revenue'] ?? 0)) ?></div>
+            <div class="stat-label">Hotel Revenue (Today: <?= formatCurrency((float)($staffRevStats['today_revenue'] ?? 0)) ?>)</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Staff Reports & Hotel Revenue Quick Hub (Booking, Book In, Book Check Out, Revenue) -->
+      <div class="card" style="margin-bottom:28px;border:1px solid rgba(201,168,76,0.35);">
+        <div class="card-header" style="background:rgba(201,168,76,0.06);display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;">
+          <h2 class="card-title" style="margin:0;"><i class="fa-solid fa-chart-pie" style="color:var(--gold);margin-right:8px;"></i> Operational Reports &amp; Hotel Revenue (Kita ng Hotel)</h2>
+          <a href="reports.php" class="btn btn-gold btn-sm"><i class="fa-solid fa-file-invoice-dollar"></i> Open Full Reports &amp; Print / Export &rarr;</a>
+        </div>
+        <div class="card-body">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));gap:14px;">
+            <a href="reports.php?tab=booking" style="text-decoration:none;background:rgba(78,154,241,0.08);border:1px solid rgba(78,154,241,0.28);border-radius:12px;padding:14px 16px;display:flex;justify-content:space-between;align-items:center;">
+              <div>
+                <div style="font-size:0.75rem;color:#93c5fd;text-transform:uppercase;font-weight:700;">Booking Report</div>
+                <div style="font-size:1.35rem;font-weight:800;color:#fff;margin-top:4px;"><?= (int)($staffReportStats['total_bookings'] ?? 0) ?></div>
+                <div style="font-size:0.74rem;color:var(--text-muted);">All recorded bookings</div>
+              </div>
+              <i class="fa-solid fa-calendar-days" style="font-size:1.5rem;color:#60a5fa;"></i>
+            </a>
+
+            <a href="reports.php?tab=book_in" style="text-decoration:none;background:rgba(34,197,94,0.08);border:1px solid rgba(34,197,94,0.28);border-radius:12px;padding:14px 16px;display:flex;justify-content:space-between;align-items:center;">
+              <div>
+                <div style="font-size:0.75rem;color:#86efac;text-transform:uppercase;font-weight:700;">Book In Report</div>
+                <div style="font-size:1.35rem;font-weight:800;color:#fff;margin-top:4px;"><?= (int)($staffReportStats['book_in_cnt'] ?? 0) ?></div>
+                <div style="font-size:0.74rem;color:var(--text-muted);">Guests checked in</div>
+              </div>
+              <i class="fa-solid fa-key" style="font-size:1.5rem;color:#4ade80;"></i>
+            </a>
+
+            <a href="reports.php?tab=check_out" style="text-decoration:none;background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.28);border-radius:12px;padding:14px 16px;display:flex;justify-content:space-between;align-items:center;">
+              <div>
+                <div style="font-size:0.75rem;color:#fde047;text-transform:uppercase;font-weight:700;">Book Check Out</div>
+                <div style="font-size:1.35rem;font-weight:800;color:#fff;margin-top:4px;"><?= (int)($staffReportStats['check_out_cnt'] ?? 0) ?></div>
+                <div style="font-size:0.74rem;color:var(--text-muted);">Completed check-outs</div>
+              </div>
+              <i class="fa-solid fa-door-closed" style="font-size:1.5rem;color:#fbbf24;"></i>
+            </a>
+
+            <a href="reports.php?tab=revenue" style="text-decoration:none;background:rgba(201,168,76,0.12);border:1px solid rgba(201,168,76,0.42);border-radius:12px;padding:14px 16px;display:flex;justify-content:space-between;align-items:center;">
+              <div>
+                <div style="font-size:0.75rem;color:var(--gold);text-transform:uppercase;font-weight:700;">Hotel Revenue (Kita)</div>
+                <div style="font-size:1.25rem;font-weight:800;color:#4ade80;margin-top:4px;"><?= formatCurrency((float)($staffRevStats['total_revenue'] ?? 0)) ?></div>
+                <div style="font-size:0.74rem;color:var(--text-muted);">Verified earnings ledger</div>
+              </div>
+              <i class="fa-solid fa-sack-dollar" style="font-size:1.5rem;color:var(--gold);"></i>
+            </a>
           </div>
         </div>
       </div>

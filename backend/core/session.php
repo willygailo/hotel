@@ -215,8 +215,9 @@ function requireRole(string ...$roles): void {
             header('Location: ' . STAFF_SITE_URL . '/login.php');
             exit;
         } else {
-            setFlash('info', 'Please log in first to access your dashboard. Direct access is restricted.');
-            header('Location: ' . USER_SITE_URL . '/auth/login.php');
+            $backUri = $_SERVER['REQUEST_URI'] ?? '';
+            setFlash('info', 'Please create an account or log in first to book rooms or access your dashboard.');
+            header('Location: ' . USER_SITE_URL . '/auth/welcome.php' . ($backUri !== '' ? '?redirect=' . urlencode($backUri) : ''));
             exit;
         }
     }

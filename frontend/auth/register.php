@@ -119,7 +119,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         </div>
       </a>
       <h2 style="font-family:var(--font-serif);font-size:1.45rem;color:#fff;">Create User Account</h2>
-      <p style="font-size:0.85rem;color:var(--text-muted);margin-top:4px;">Sign up to access the hotel main website and book rooms</p>
+      <p style="font-size:0.85rem;color:var(--text-muted);margin-top:4px;">Sign up to book rooms and manage your reservations</p>
     </div>
 
     <?php if (!empty($error)): ?>
@@ -208,8 +208,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       </button>
     </form>
 
+    <?php $regRedirect = $_GET['redirect'] ?? ''; ?>
     <div style="text-align:center;margin-top:20px;font-size:0.85rem;color:var(--text-muted);">
-      Already have an account? <a href="login.php" style="color:var(--gold);font-weight:600;">Log In Here</a>
+      Already have an account? <a href="login.php<?= $regRedirect !== '' ? '?redirect=' . urlencode($regRedirect) : '' ?>" style="color:var(--gold);font-weight:600;">Log In Here</a>
     </div>
   </div>
 

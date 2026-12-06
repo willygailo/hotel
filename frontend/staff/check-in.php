@@ -8,6 +8,10 @@ requireRole('staff');
 releaseReadOnlySession();
 
 throttleStaleBookingSweep(24, 15);
+ensureBookingPricingAndExtrasSchema();
+
+$extraPersonRate = getExtraPersonRate();
+$extraBedRate    = getExtraBedRate();
 
 $staffId = currentUserId();
 $tab = $_GET['tab'] ?? 'all';
@@ -24,6 +28,83 @@ $buildQs = function () use ($tab, $page): string {
     if ($page > 1) $p['page'] = $page;
     return !empty($p) ? ('?' . http_build_query($p)) : '';
 };
+
+// Handle Frontdesk Extra Person / Child & Extra Bed Charges + Immediate Payment Settlement
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_add_extras'])) {
+    $token = $_POST[CSRF_TOKEN_NAME] ?? '';
+    if (!verifyCsrfToken($token)) {
+        setFlash('error', 'Invalid security token.');
+    } else {
+        $bookingId  = (int)($_POST['booking_id'] ?? 0);
+        $epCount    = max(0, min(6, (int)($_POST['extra_persons'] ?? 0)));
+        $ebCount    = max(0, min(4, (int)($_POST['extra_beds'] ?? 0)));
+        $collectNow = !empty($_POST['collect_payment_now']);
+        $payMethod  = strtolower(trim((string)($_POST['collect_method'] ?? 'cash')));
+        if (!in_array($payMethod, ['cash', 'maya', 'gcash'], true)) {
+            $payMethod = 'cash';
+        }
+        $payRef = trim((string)($_POST['collect_ref'] ?? ''));
+
+        $bk = dbRow("SELECT * FROM bookings WHERE id = ? LIMIT 1", [$bookingId]);
+        if (!$bk || !in_array($bk['status'], ['confirmed', 'checked_in'], true)) {
+            setFlash('error', 'Active booking not found for extra charge update.');
+        } else {
+            $nights     = max(1, (int)($bk['nights'] ?? 1));
+            $baseSub    = round((float)$bk['subtotal'], 2);
+            $discount   = round((float)($bk['discount'] ?? 0), 2);
+            $newEpFee   = round($epCount * $extraPersonRate * $nights, 2);
+            $newEbFee   = round($ebCount * $extraBedRate * $nights, 2);
+            $newTotal   = max(0.0, round($baseSub + $newEpFee + $newEbFee - $discount, 2));
+
+            $paidRow    = dbRow("SELECT COALESCE(SUM(amount), 0) AS paid FROM payments WHERE booking_id = ? AND status = 'verified'", [$bookingId]);
+            $alreadyPaid = round((float)($paidRow['paid'] ?? 0), 2);
+            $balanceDue  = max(0.0, round($newTotal - $alreadyPaid, 2));
+
+            $pdo = getDB();
+            $pdo->beginTransaction();
+            try {
+                dbExec(
+                    "UPDATE bookings
+                     SET extra_persons = ?, extra_beds = ?, extra_person_fee = ?, extra_bed_fee = ?, total_amount = ?
+                     WHERE id = ?",
+                    [$epCount, $ebCount, $newEpFee, $newEbFee, $newTotal, $bookingId]
+                );
+
+                $collectedMsg = '';
+                if ($collectNow && $balanceDue > 0.009) {
+                    $refVal = $payRef !== '' ? $payRef : ('DESK-' . strtoupper(substr(bin2hex(random_bytes(3)), 0, 6)));
+                    $noteText = "Frontdesk additional charge settled ({$epCount} extra pax, {$ebCount} extra bed)";
+                    dbInsert(
+                        "INSERT INTO payments (booking_id, user_id, amount, method, reference_number, status, verified_by, verified_at, notes)
+                         VALUES (?, ?, ?, ?, ?, 'verified', ?, NOW(), ?)",
+                        [$bookingId, (int)$bk['user_id'], $balanceDue, $payMethod, $refVal, $staffId, $noteText]
+                    );
+                    $collectedMsg = ' Additional payment of ' . formatCurrency($balanceDue) . ' (' . strtoupper($payMethod) . ') recorded & verified.';
+                }
+                $pdo->commit();
+
+                auditLog(
+                    'Staff Updated Extra Pax/Bed',
+                    'Staff Module',
+                    "Booking #{$bk['booking_code']} updated to {$epCount} extra pax, {$ebCount} extra bed (New Total: " . formatCurrency($newTotal) . ") by Staff #{$staffId}." . $collectedMsg
+                );
+                createNotification(
+                    (int)$bk['user_id'],
+                    'Additional Guest / Bed Charge Updated',
+                    "Booking #{$bk['booking_code']} was updated with {$epCount} additional person(s) and {$ebCount} extra bed(s). Updated total: " . formatCurrency($newTotal) . ".",
+                    'payment',
+                    'booking-detail.php?id=' . $bookingId
+                );
+                setFlash('success', "Updated Booking #{$bk['booking_code']} extras ({$epCount} extra pax, {$ebCount} extra bed). Total: " . formatCurrency($newTotal) . "." . $collectedMsg);
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) $pdo->rollBack();
+                setFlash('error', 'Could not save additional guest/bed charges. Please try again.');
+            }
+        }
+    }
+    header("Location: check-in.php" . $buildQs());
+    exit;
+}
 
 // Handle Check-in / Check-out actions
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_guest'])) {
@@ -301,7 +382,22 @@ $activeStays = dbRows("
                           <div style="font-size:0.72rem;color:#facc15;margin-top:2px;"><i class="fa-solid fa-broom"></i> Needs Cleaning</div>
                         <?php endif; ?>
                       </td>
-                      <td class="col-nowrap"><?= formatDate($st['check_in']) ?> &rarr; <?= formatDate($st['check_out']) ?></td>
+                      <td class="col-nowrap">
+                        <div><?= formatDate($st['check_in']) ?> &rarr; <?= formatDate($st['check_out']) ?></div>
+                        <div style="font-size:0.74rem;color:var(--text-muted);margin-top:2px;">
+                          <?= (int)$st['nights'] ?> night(s) &middot; <?= (int)$st['num_guests'] ?> base pax
+                        </div>
+                        <?php if ((int)($st['extra_persons'] ?? 0) > 0 || (int)($st['extra_beds'] ?? 0) > 0): ?>
+                          <div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap;">
+                            <?php if ((int)($st['extra_persons'] ?? 0) > 0): ?>
+                              <span class="badge badge-gold" style="font-size:0.66rem;padding:2px 6px;">+<?= (int)$st['extra_persons'] ?> Extra Pax</span>
+                            <?php endif; ?>
+                            <?php if ((int)($st['extra_beds'] ?? 0) > 0): ?>
+                              <span class="badge badge-info" style="font-size:0.66rem;padding:2px 6px;">+<?= (int)$st['extra_beds'] ?> Extra Bed</span>
+                            <?php endif; ?>
+                          </div>
+                        <?php endif; ?>
+                      </td>
                       <td class="col-nowrap">
                         <?php if ($st['payment_status'] === 'verified'): ?>
                           <span class="badge" style="background:#22c55e;color:#fff;font-size:0.75rem;"><i class="fa-solid fa-circle-check"></i> Paid (<?= h(strtoupper($st['payment_method'] ?? 'ONLINE')) ?>)</span>
@@ -358,6 +454,26 @@ $activeStays = dbRows("
                             <button type="submit" name="action_type" value="check_out" class="btn btn-warning btn-sm"><i class="fa-solid fa-door-closed"></i> Check Out</button>
                           <?php endif; ?>
                         </form>
+                        <div style="margin-top:6px;">
+                          <button type="button"
+                                  class="btn btn-ghost btn-sm"
+                                  style="font-size:0.72rem;padding:4px 8px;border:1px solid rgba(201,168,76,0.35);color:var(--gold);"
+                                  onclick='openStaffExtrasModal(<?= json_encode([
+                                      "id" => (int)$st["id"],
+                                      "booking_code" => (string)$st["booking_code"],
+                                      "guest_name" => formatFullName($st),
+                                      "room_label" => "Room #" . $st["room_number"] . " (" . $st["room_name"] . ")",
+                                      "nights" => max(1, (int)($st["nights"] ?? 1)),
+                                      "base_guests" => (int)($st["num_guests"] ?? 1),
+                                      "base_subtotal" => round((float)($st["subtotal"] ?? 0), 2),
+                                      "discount" => round((float)($st["discount"] ?? 0), 2),
+                                      "total_paid" => round((float)$totalPaid, 2),
+                                      "extra_persons" => (int)($st["extra_persons"] ?? 0),
+                                      "extra_beds" => (int)($st["extra_beds"] ?? 0),
+                                  ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>)'>
+                            <i class="fa-solid fa-user-plus"></i> + Extra Pax / Bed
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   <?php endforeach; ?>
@@ -387,7 +503,138 @@ $activeStays = dbRows("
   </main>
 </div>
 
+<!-- Frontdesk Extra Person / Child & Extra Bed Modal -->
+<div class="staff-modal-overlay" id="staffExtrasModal" onclick="closeStaffExtrasModal()">
+  <div class="staff-modal-box" style="max-width:540px;" onclick="event.stopPropagation()">
+    <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border-subtle);padding-bottom:12px;margin-bottom:16px;">
+      <div>
+        <h3 style="margin:0;color:#fff;font-size:1.1rem;">
+          <i class="fa-solid fa-bed" style="color:var(--gold);margin-right:8px;"></i>
+          Additional Person / Child &amp; Extra Bed
+        </h3>
+        <div style="font-size:0.78rem;color:var(--text-muted);margin-top:2px;" id="extrasModalSub">--</div>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" onclick="closeStaffExtrasModal()" style="font-size:1.2rem;padding:4px 8px;">&times;</button>
+    </div>
+
+    <form action="check-in.php<?= h($buildQs()) ?>" method="POST">
+      <?= csrfField() ?>
+      <input type="hidden" name="action_add_extras" value="1">
+      <input type="hidden" name="booking_id" id="extrasBookingId" value="">
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px;">
+        <div class="form-group" style="margin-bottom:0;">
+          <label class="form-label">Additional Person / Child (+<?= formatCurrency($extraPersonRate) ?>/night)</label>
+          <select name="extra_persons" id="extrasPersonsSelect" class="form-control" onchange="recalcStaffExtrasModal(true)">
+            <?php for ($ep = 0; $ep <= 6; $ep++): ?>
+              <option value="<?= $ep ?>"><?= $ep === 0 ? '0 (None)' : $ep . ' Extra Pax / Child' ?></option>
+            <?php endfor; ?>
+          </select>
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label class="form-label">Extra Bed (+<?= formatCurrency($extraBedRate) ?>/night)</label>
+          <select name="extra_beds" id="extrasBedsSelect" class="form-control" onchange="recalcStaffExtrasModal(false)">
+            <?php for ($eb = 0; $eb <= 4; $eb++): ?>
+              <option value="<?= $eb ?>"><?= $eb === 0 ? '0 (None)' : $eb . ' Extra Bed(s)' ?></option>
+            <?php endfor; ?>
+          </select>
+        </div>
+      </div>
+
+      <div style="background:rgba(255,255,255,0.03);border:1px solid rgba(201,168,76,0.3);border-radius:10px;padding:14px;margin-bottom:14px;font-size:0.84rem;">
+        <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
+          <span style="color:var(--text-muted);">Base Room Stay:</span>
+          <span id="extrasBaseDisplay">₱0.00</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
+          <span style="color:var(--text-muted);">Extra Person + Extra Bed Fee:</span>
+          <span style="color:#facc15;font-weight:600;" id="extrasFeeDisplay">₱0.00</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
+          <span style="color:var(--text-muted);">Already Verified Paid:</span>
+          <span style="color:#4ade80;" id="extrasPaidDisplay">₱0.00</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;padding-top:8px;border-top:1px solid rgba(255,255,255,0.08);font-weight:700;font-size:0.95rem;">
+          <span style="color:#fff;">Remaining Balance to Collect:</span>
+          <span style="color:var(--gold);" id="extrasBalanceDisplay">₱0.00</span>
+        </div>
+      </div>
+
+      <div id="extrasCollectWrap" style="background:rgba(34,197,94,0.08);border:1px solid rgba(34,197,94,0.28);border-radius:10px;padding:12px 14px;margin-bottom:16px;">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;color:#86efac;font-size:0.84rem;margin-bottom:10px;">
+          <input type="checkbox" name="collect_payment_now" id="extrasCollectNowChk" value="1" checked>
+          Record additional payment as collected &amp; verified now (adds directly to Hotel Revenue)
+        </label>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div>
+            <label class="form-label" style="font-size:0.72rem;">Payment Method</label>
+            <select name="collect_method" class="form-control" style="padding:8px 10px;font-size:0.82rem;">
+              <option value="cash">Cash (Frontdesk)</option>
+              <option value="maya">PayMaya (Maya)</option>
+              <option value="gcash">GCash</option>
+            </select>
+          </div>
+          <div>
+            <label class="form-label" style="font-size:0.72rem;">Receipt / Ref # (Optional for Cash)</label>
+            <input type="text" name="collect_ref" class="form-control" placeholder="e.g. OR# or GCash Ref" style="padding:8px 10px;font-size:0.82rem;">
+          </div>
+        </div>
+      </div>
+
+      <div style="display:flex;gap:10px;justify-content:flex-end;">
+        <button type="button" class="btn btn-ghost" onclick="closeStaffExtrasModal()">Cancel</button>
+        <button type="submit" class="btn btn-primary"><i class="fa-solid fa-check"></i> Save Extras &amp; Update Payment</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <script defer src="<?= h(assetUrl('js/core.js')) ?>"></script>
 <script defer src="<?= h(assetUrl('js/staff.js')) ?>"></script>
+<script>
+const STAFF_EP_RATE = <?= json_encode($extraPersonRate) ?>;
+const STAFF_EB_RATE = <?= json_encode($extraBedRate) ?>;
+let currentStaffExtrasCtx = null;
+let prevStaffEp = 0;
+
+function openStaffExtrasModal(ctx) {
+  currentStaffExtrasCtx = ctx;
+  prevStaffEp = Number(ctx.extra_persons || 0);
+  document.getElementById('extrasBookingId').value = ctx.id;
+  document.getElementById('extrasModalSub').textContent = `#${ctx.booking_code} · ${ctx.guest_name} · ${ctx.room_label} (${ctx.nights} night(s), booked ${ctx.base_guests} pax)`;
+  document.getElementById('extrasPersonsSelect').value = String(ctx.extra_persons || 0);
+  document.getElementById('extrasBedsSelect').value = String(ctx.extra_beds || 0);
+  recalcStaffExtrasModal(false);
+  document.getElementById('staffExtrasModal').style.display = 'flex';
+}
+
+function closeStaffExtrasModal() {
+  document.getElementById('staffExtrasModal').style.display = 'none';
+}
+
+function recalcStaffExtrasModal(fromExtraPersons) {
+  if (!currentStaffExtrasCtx) return;
+  const epSel = document.getElementById('extrasPersonsSelect');
+  const ebSel = document.getElementById('extrasBedsSelect');
+  const ep = parseInt(epSel.value || '0', 10) || 0;
+  if (fromExtraPersons && prevStaffEp === 0 && ep > 0 && (parseInt(ebSel.value || '0', 10) || 0) === 0) {
+    ebSel.value = '1';
+  }
+  prevStaffEp = ep;
+  const eb = parseInt(ebSel.value || '0', 10) || 0;
+
+  const nights = Math.max(1, Number(currentStaffExtrasCtx.nights || 1));
+  const extrasFee = (ep * STAFF_EP_RATE * nights) + (eb * STAFF_EB_RATE * nights);
+  const newTotal = Math.max(0, Number(currentStaffExtrasCtx.base_subtotal || 0) + extrasFee - Number(currentStaffExtrasCtx.discount || 0));
+  const balance = Math.max(0, newTotal - Number(currentStaffExtrasCtx.total_paid || 0));
+  const fmt = (n) => '₱ ' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  document.getElementById('extrasBaseDisplay').textContent = fmt(currentStaffExtrasCtx.base_subtotal || 0);
+  document.getElementById('extrasFeeDisplay').textContent = fmt(extrasFee);
+  document.getElementById('extrasPaidDisplay').textContent = fmt(currentStaffExtrasCtx.total_paid || 0);
+  document.getElementById('extrasBalanceDisplay').textContent = fmt(balance);
+  document.getElementById('extrasCollectWrap').style.display = balance > 0.009 ? 'block' : 'none';
+}
+</script>
 </body>
 </html>

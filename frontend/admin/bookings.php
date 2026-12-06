@@ -8,6 +8,7 @@ requireRole('admin');
 releaseReadOnlySession();
 
 throttleStaleBookingSweep(24, 15);
+ensureBookingPricingAndExtrasSchema();
 
 $adminId = currentUserId();
 $tab = $_GET['tab'] ?? 'all';
@@ -437,6 +438,12 @@ $allBookings = dbRows("
                         <div style="font-size:0.75rem;color:var(--text-muted);margin-top:2px;">
                           <?= $bk['nights'] ?> Night(s) &bull; <?= $bk['num_guests'] ?> Pax
                         </div>
+                        <?php if ((int)($bk['extra_persons'] ?? 0) > 0 || (int)($bk['extra_beds'] ?? 0) > 0): ?>
+                          <div style="font-size:0.7rem;color:#facc15;margin-top:2px;">
+                            <?php if ((int)($bk['extra_persons'] ?? 0) > 0): ?>+<?= (int)$bk['extra_persons'] ?> Extra Pax <?php endif; ?>
+                            <?php if ((int)($bk['extra_beds'] ?? 0) > 0): ?>&bull; +<?= (int)$bk['extra_beds'] ?> Extra Bed<?php endif; ?>
+                          </div>
+                        <?php endif; ?>
                       </td>
 
                       <!-- 5. Amount & Payment -->

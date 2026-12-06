@@ -249,9 +249,6 @@ function buildDynamicRoomCatalogContext(): array {
 
             foreach ($rooms as $r) {
                 $priceFmt = number_format((float)$r['price_per_night'], 0);
-                $wkndFmt  = !empty($r['weekend_rate']) && (float)$r['weekend_rate'] > 0
-                    ? ', weekend: ₱' . number_format((float)$r['weekend_rate'], 0)
-                    : '';
                 $availTag = isset($activeBookedIds[(int)$r['id']]) ? 'has active booking/check dates' : $r['status'];
                 $amList = json_decode((string)($r['amenities'] ?? '[]'), true);
                 $amText = is_array($amList) && !empty($amList) ? ' | Amenities: ' . implode(', ', array_slice($amList, 0, 6)) : '';
@@ -263,7 +260,7 @@ function buildDynamicRoomCatalogContext(): array {
                 }
                 $descText = $descShort !== '' ? " | {$descShort}" : '';
                 $catLabel = (strcasecmp((string)($r['type_name'] ?? ''), 'Dormitory') === 0) ? 'Dormitory' : 'Hotel Room · Overnight / Pang-gabi';
-                $catalogLines[] = "- [ID #{$r['id']}] {$r['name']} (Room {$r['room_number']}, {$catLabel} / {$r['type_name']}): ₱{$priceFmt}/night{$wkndFmt}, Floor {$r['floor']}, up to {$r['capacity']} pax, status: {$availTag}{$ratingText}{$amText}{$descText}";
+                $catalogLines[] = "- [ID #{$r['id']}] {$r['name']} (Room {$r['room_number']}, {$catLabel} / {$r['type_name']}): ₱{$priceFmt}/night (fixed rate), Floor {$r['floor']}, up to {$r['capacity']} pax, status: {$availTag}{$ratingText}{$amText}{$descText}";
             }
         } catch (\Throwable $e) {
             // Fall through to static defaults

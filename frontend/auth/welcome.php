@@ -41,12 +41,13 @@ $qs = $redirect !== '' ? '?redirect=' . urlencode($redirect) : '';
           <div style="font-size:0.65rem;color:var(--text-muted);text-transform:uppercase;">&amp; Dormitory</div>
         </div>
       </a>
-      <h1 style="font-family:var(--font-serif);font-size:1.7rem;color:#fff;">Welcome!</h1>
+      <h1 style="font-family:var(--font-serif);font-size:1.7rem;color:#fff;">Create Account to Book</h1>
       <p style="font-size:0.9rem;color:var(--text-muted);margin-top:8px;line-height:1.6;">
-        You need an account first before entering the hotel's main website.
-        Choose one:
+        You can explore our website and rooms anytime — to <strong>book a room</strong>, please register a free account or log in first:
       </p>
     </div>
+
+    <?= renderFlash() ?>
 
     <div style="display:flex;flex-direction:column;gap:14px;">
 
@@ -55,8 +56,8 @@ $qs = $redirect !== '' ? '?redirect=' . urlencode($redirect) : '';
           <i class="fa-solid fa-user-plus"></i>
         </div>
         <div style="text-align:left;">
-          <div style="font-weight:800;font-size:1.05rem;">Register</div>
-          <div style="font-size:0.8rem;opacity:.8;">New here — create a new account</div>
+          <div style="font-weight:800;font-size:1.05rem;">Register Account</div>
+          <div style="font-size:0.8rem;opacity:.8;">New guest — create an account to book rooms</div>
         </div>
         <i class="fa-solid fa-arrow-right" style="margin-left:auto;"></i>
       </a>
@@ -72,6 +73,12 @@ $qs = $redirect !== '' ? '?redirect=' . urlencode($redirect) : '';
         <i class="fa-solid fa-arrow-right" style="margin-left:auto;color:var(--text-muted);"></i>
       </a>
 
+    </div>
+
+    <div style="margin-top:22px;text-align:center;">
+      <a href="../rooms.php" style="font-size:0.84rem;color:var(--text-muted);text-decoration:none;">
+        <i class="fa-solid fa-arrow-left" style="margin-right:4px;color:var(--gold);"></i> Back to Browse Website &amp; Rooms
+      </a>
     </div>
 
   </div>

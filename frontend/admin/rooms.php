@@ -8,6 +8,7 @@ requireRole('admin');
 releaseReadOnlySession();
 
 throttleStaleBookingSweep(24, 15);
+ensureBookingPricingAndExtrasSchema();
 
 // ------------------------------------------------------------
 // Helpers: Room Category (Hotel Room vs Dormitory), Amenities & Presets
@@ -88,8 +89,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add_room'])) {
         $floor      = max(1, (int)($_POST['floor'] ?? 1));
         $cap        = max(1, (int)($_POST['capacity'] ?? ($isDorm ? 1 : 2)));
         $price      = max(0, (float)($_POST['price_per_night'] ?? 0));
-        $wkndRaw    = trim((string)($_POST['weekend_rate'] ?? ''));
-        $wkndRate   = ($wkndRaw !== '' && is_numeric($wkndRaw) && (float)$wkndRaw >= 0) ? (float)$wkndRaw : null;
+        $wkndRate   = null; // Fixed flat rate per night (no weekend price fluctuation)
         $desc       = trim($_POST['description'] ?? '');
         $amenities  = $normalizeAmenitiesJson((string)($_POST['amenities'] ?? ''), $isDorm === 1, true);
         $tagsJson   = json_encode($isDorm ? ['dormitory', 'budget'] : ['hotel room', 'overnight'], JSON_UNESCAPED_UNICODE);
@@ -149,8 +149,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['edit_room'])) {
         $floor      = max(1, (int)($_POST['floor'] ?? 1));
         $cap        = max(1, (int)($_POST['capacity'] ?? 1));
         $price      = max(0, (float)($_POST['price_per_night'] ?? 0));
-        $wkndRaw    = trim((string)($_POST['weekend_rate'] ?? ''));
-        $wkndRate   = ($wkndRaw !== '' && is_numeric($wkndRaw) && (float)$wkndRaw >= 0) ? (float)$wkndRaw : null;
+        $wkndRate   = null; // Fixed flat rate per night (no weekend price fluctuation)
         $status     = $_POST['status'] ?? 'available';
         $desc       = trim($_POST['description'] ?? '');
         $amenities  = $normalizeAmenitiesJson((string)($_POST['amenities'] ?? ''), $isDorm === 1, false);
@@ -390,12 +389,9 @@ $adminHotelCount = count($rooms) - $adminDormCount;
               <input type="number" name="capacity" id="add_room_capacity" class="form-control" value="2" min="1" required>
             </div>
             <div>
-              <label class="form-label" id="addPriceLabel">Price / Night (Overnight) (₱) <span class="required">*</span></label>
-              <input type="number" step="0.01" name="price_per_night" id="add_room_price" class="form-control" min="0" placeholder="800.00" required>
-            </div>
-            <div>
-              <label class="form-label">Weekend Rate (₱) <small style="color:var(--text-muted);">(optional)</small></label>
-              <input type="number" step="0.01" name="weekend_rate" id="add_room_weekend" class="form-control" min="0" placeholder="950.00">
+              <label class="form-label" id="addPriceLabel">Fixed Price / Night (₱) <span class="required">*</span></label>
+              <input type="number" step="0.01" name="price_per_night" id="add_room_price" class="form-control" min="0" placeholder="1500.00" required>
+              <small style="color:var(--text-muted);font-size:0.72rem;">Fixed rate — will not change on weekends or after booking</small>
             </div>
             <div>
               <label class="form-label">Built-in Photo Preset</label>
@@ -603,12 +599,9 @@ $adminHotelCount = count($rooms) - $adminDormCount;
           <input type="number" name="capacity" id="edit_room_capacity" class="form-control" min="1" required>
         </div>
         <div>
-          <label class="form-label" id="editPriceLabel">Price / Night (Overnight) (₱) <span class="required">*</span></label>
+          <label class="form-label" id="editPriceLabel">Fixed Price / Night (₱) <span class="required">*</span></label>
           <input type="number" step="0.01" name="price_per_night" id="edit_room_price" class="form-control" min="0" required>
-        </div>
-        <div>
-          <label class="form-label">Weekend Rate (₱) <small style="color:var(--text-muted);">(optional)</small></label>
-          <input type="number" step="0.01" name="weekend_rate" id="edit_room_weekend" class="form-control" min="0" placeholder="Optional">
+          <small style="color:var(--text-muted);font-size:0.72rem;">Fixed flat rate</small>
         </div>
         <div>
           <label class="form-label">Status</label>
@@ -688,8 +681,7 @@ function setAddRoomCategory(cat) {
   document.getElementById('addPriceLabel').innerHTML     = isDorm
     ? 'Price / Bed &middot; Night (₱) <span class="required">*</span>'
     : 'Price / Night (Overnight) (₱) <span class="required">*</span>';
-  document.getElementById('add_room_price').placeholder   = isDorm ? '350.00' : '800.00';
-  document.getElementById('add_room_weekend').placeholder = isDorm ? '400.00' : '950.00';
+  document.getElementById('add_room_price').placeholder   = isDorm ? '350.00' : '1500.00';
   document.getElementById('add_room_amenities').placeholder = isDorm
     ? 'WiFi, Air Con, Locker, Privacy Curtain, Shared Bathroom, Charging Station'
     : 'WiFi, Air Con, TV, Hot Shower, Ref';
@@ -772,7 +764,6 @@ function openEditRoomModal(btn) {
   document.getElementById('edit_room_floor').value = btn.dataset.floor;
   document.getElementById('edit_room_capacity').value = btn.dataset.capacity;
   document.getElementById('edit_room_price').value = btn.dataset.price;
-  document.getElementById('edit_room_weekend').value = btn.dataset.weekend || '';
   document.getElementById('edit_room_amenities').value = btn.dataset.amenities || '';
   document.getElementById('edit_room_status').value = btn.dataset.status;
   document.getElementById('edit_room_description').value = btn.dataset.description;

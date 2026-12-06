@@ -6,6 +6,7 @@ require_once __DIR__ . '/../../backend/core/functions.php';
 
 requireRole('user');
 releaseReadOnlySession();
+ensureBookingPricingAndExtrasSchema();
 
 $userId = currentUserId();
 
@@ -131,7 +132,15 @@ $defaultRoomImg = ASSETS_URL . '/images/rooms/default-room.jpg';
                         </div>
                       </td>
                       <td class="col-nowrap" style="white-space:nowrap;"><?= formatDate($b['check_in']) ?> &rarr; <?= formatDate($b['check_out']) ?></td>
-                      <td class="col-nowrap"><?= $b['nights'] ?> nights</td>
+                      <td class="col-nowrap">
+                        <?= $b['nights'] ?> nights
+                        <?php if ((int)($b['extra_persons'] ?? 0) > 0 || (int)($b['extra_beds'] ?? 0) > 0): ?>
+                          <div style="font-size:0.7rem;color:#facc15;margin-top:2px;">
+                            <?php if ((int)($b['extra_persons'] ?? 0) > 0): ?>+<?= (int)$b['extra_persons'] ?> Pax <?php endif; ?>
+                            <?php if ((int)($b['extra_beds'] ?? 0) > 0): ?>+<?= (int)$b['extra_beds'] ?> Bed<?php endif; ?>
+                          </div>
+                        <?php endif; ?>
+                      </td>
                       <td class="col-amount">
                         <div style="color:var(--gold);font-weight:700;white-space:nowrap;"><?= formatCurrency($b['total_amount']) ?></div>
                         <div style="margin-top:3px;">

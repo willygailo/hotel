@@ -11,6 +11,7 @@ require_once __DIR__ . '/../../backend/core/functions.php';
 
 requireRole('admin');
 releaseReadOnlySession();
+ensureBookingPricingAndExtrasSchema();
 
 // Handler: Save Settings
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_settings'])) {
@@ -21,6 +22,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_settings'])) {
         $allowedSettings = [
             'hotel_name', 'hotel_tagline', 'hotel_email', 'hotel_phone',
             'hotel_address', 'check_in_time', 'check_out_time',
+            'extra_person_rate', 'extra_bed_rate',
             'hotel_maya_name', 'hotel_maya_handle', 'hotel_maya_phone',
             'hotel_gcash', 'hotel_gcash_name', 'hotel_gcash_userid',
         ];
@@ -35,6 +37,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_settings'])) {
                 if ($key === 'hotel_email' && $trimmedVal !== '' && !filter_var($trimmedVal, FILTER_VALIDATE_EMAIL)) {
                     $errMsg = 'Official Hotel Contact Email format is invalid.';
                     break;
+                }
+                if (in_array($key, ['extra_person_rate', 'extra_bed_rate'], true)) {
+                    if ($trimmedVal === '' || !is_numeric($trimmedVal) || (float)$trimmedVal < 0) {
+                        $errMsg = 'Extra Person Rate and Extra Bed Rate must be valid non-negative numbers.';
+                        break;
+                    }
+                    $trimmedVal = number_format((float)$trimmedVal, 2, '.', '');
                 }
                 $toSave[$key] = $trimmedVal;
             }
@@ -181,7 +190,28 @@ foreach ($rawSettings as $row) {
           </div>
         </div>
 
-        <!-- 2. PAYMENT ACCOUNTS (MAYA & GCASH) -->
+        <!-- 2. EXTRA PERSON / CHILD & EXTRA BED FEES -->
+        <div class="settings-section-card">
+          <div class="settings-section-title">
+            <i class="fa-solid fa-bed" style="color:var(--gold);"></i> Additional Guest / Child &amp; Extra Bed Fees
+          </div>
+          <div class="settings-section-desc">
+            Standard nightly rates charged when a customer brings additional companions/children beyond room capacity or requests an extra bed.
+          </div>
+
+          <div class="grid-2">
+            <div class="form-group">
+              <label class="form-label">Additional Person / Child Fee (₱ / Night)</label>
+              <input type="number" step="0.01" min="0" name="settings[extra_person_rate]" class="form-control" value="<?= h($s['extra_person_rate'] ?? '300') ?>">
+            </div>
+            <div class="form-group">
+              <label class="form-label">Extra Bed Fee (₱ / Night)</label>
+              <input type="number" step="0.01" min="0" name="settings[extra_bed_rate]" class="form-control" value="<?= h($s['extra_bed_rate'] ?? '500') ?>">
+            </div>
+          </div>
+        </div>
+
+        <!-- 3. PAYMENT ACCOUNTS (MAYA & GCASH) -->
         <div class="settings-section-card">
           <div class="settings-section-title">
             <i class="fa-solid fa-money-bill-wave"></i> Payment Gateways &amp; E-Wallet Accounts

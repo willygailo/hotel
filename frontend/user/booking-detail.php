@@ -5,6 +5,7 @@ require_once __DIR__ . '/../../backend/core/session.php';
 require_once __DIR__ . '/../../backend/core/functions.php';
 
 requireRole('user');
+ensureBookingPricingAndExtrasSchema();
 
 $userId = currentUserId();
 $bId = (int)($_GET['id'] ?? 0);
@@ -110,18 +111,38 @@ $checkOutTimeLabel = date('g:i A', strtotime('2000-01-01 ' . getSetting('check_o
             </div>
           </div>
           <div>
-            <h4 style="color:var(--gold);font-size:0.85rem;text-transform:uppercase;margin-bottom:8px;">Stay Dates</h4>
+            <h4 style="color:var(--gold);font-size:0.85rem;text-transform:uppercase;margin-bottom:8px;">Stay Dates &amp; Guests</h4>
             <div style="font-size:0.95rem;color:#fff;">Check-in: <strong><?= formatDate($booking['check_in']) ?></strong> (<?= h($checkInTimeLabel) ?>)</div>
             <div style="font-size:0.95rem;color:#fff;">Check-out: <strong><?= formatDate($booking['check_out']) ?></strong> (<?= h($checkOutTimeLabel) ?>)</div>
-            <div style="font-size:0.85rem;color:var(--text-muted);"><?= $booking['nights'] ?> Nights · <?= $booking['num_guests'] ?> Pax</div>
+            <div style="font-size:0.85rem;color:var(--text-muted);"><?= $booking['nights'] ?> Night(s) · <?= $booking['num_guests'] ?> Base Pax</div>
+            <?php if ((int)($booking['extra_persons'] ?? 0) > 0 || (int)($booking['extra_beds'] ?? 0) > 0): ?>
+              <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;">
+                <?php if ((int)($booking['extra_persons'] ?? 0) > 0): ?>
+                  <span class="badge badge-gold" style="font-size:0.7rem;">+<?= (int)$booking['extra_persons'] ?> Extra Pax/Child (<?= formatCurrency((float)($booking['extra_person_fee'] ?? 0)) ?>)</span>
+                <?php endif; ?>
+                <?php if ((int)($booking['extra_beds'] ?? 0) > 0): ?>
+                  <span class="badge badge-info" style="font-size:0.7rem;">+<?= (int)$booking['extra_beds'] ?> Extra Bed (<?= formatCurrency((float)($booking['extra_bed_fee'] ?? 0)) ?>)</span>
+                <?php endif; ?>
+              </div>
+            <?php endif; ?>
           </div>
         </div>
 
+        <?php
+          $voucherLockedRate = (float)($booking['room_rate'] ?? ($booking['subtotal'] / max(1, (int)$booking['nights'])));
+        ?>
         <div style="background:rgba(255,255,255,0.02);border:1px solid var(--border);border-radius:12px;padding:20px;margin-bottom:24px;">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
             <div>
-              <span style="color:var(--text-muted);font-size:0.85rem;">Total Room Amount:</span>
+              <span style="color:var(--text-muted);font-size:0.85rem;">Total Payable Amount (Locked Rate: <?= formatCurrency($voucherLockedRate) ?>/night):</span>
               <div style="color:var(--gold);font-size:1.4rem;font-weight:700;line-height:1.2;"><?= formatCurrency($booking['total_amount']) ?></div>
+              <?php if (((float)($booking['extra_person_fee'] ?? 0) + (float)($booking['extra_bed_fee'] ?? 0)) > 0): ?>
+                <div style="font-size:0.78rem;color:#cbd5e1;margin-top:4px;">
+                  Base Room: <?= formatCurrency((float)$booking['subtotal']) ?>
+                  <?php if ((float)($booking['extra_person_fee'] ?? 0) > 0): ?> · Extra Person: <?= formatCurrency((float)$booking['extra_person_fee']) ?><?php endif; ?>
+                  <?php if ((float)($booking['extra_bed_fee'] ?? 0) > 0): ?> · Extra Bed: <?= formatCurrency((float)$booking['extra_bed_fee']) ?><?php endif; ?>
+                </div>
+              <?php endif; ?>
             </div>
             <div style="text-align:right;">
               <span style="color:var(--text-muted);font-size:0.8rem;">Selected Payment Method:</span>
@@ -275,7 +296,7 @@ $checkOutTimeLabel = date('g:i A', strtotime('2000-01-01 ' . getSetting('check_o
         <div style="font-family:var(--font-serif);font-size:1.15rem;font-weight:700;color:#fff;"><?= h($booking['room_name']) ?></div>
         <div style="font-size:0.8rem;color:var(--text-muted);margin-top:2px;">Room #<?= h($booking['room_number']) ?> · Floor <?= (int)$booking['floor'] ?> · <?= h($booking['type_name']) ?></div>
       </div>
-      <div style="color:var(--gold);font-weight:700;font-size:1.05rem;"><?= formatCurrency((float)$booking['price_per_night']) ?>/night</div>
+      <div style="color:var(--gold);font-weight:700;font-size:1.05rem;"><?= formatCurrency($voucherLockedRate) ?>/night</div>
     </div>
   </div>
 </div>

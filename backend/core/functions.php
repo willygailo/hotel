@@ -103,7 +103,7 @@ function isRoomAvailable(int $roomId, string $checkIn, string $checkOut, ?int $e
 
 // ---- Get active future/current bookings for a specific room ----
 function getRoomActiveBookings(int $roomId, ?int $excludeBookingId = null): array {
-    $sql = "SELECT id, booking_code, check_in, check_out, status, nights
+    $sql = "SELECT id, user_id, booking_code, check_in, check_out, status, nights
             FROM bookings
             WHERE room_id = ?
               AND status NOT IN ('cancelled', 'rejected', 'checked_out')
@@ -130,7 +130,7 @@ function getRoomActiveBookings(int $roomId, ?int $excludeBookingId = null): arra
 
 // ---- Get active bookings map for all rooms (indexed by room_id) ----
 function getAllRoomsActiveBookingsMap(): array {
-    $rows = dbRows("SELECT b.id, b.room_id, b.booking_code, b.check_in, b.check_out, b.status, b.nights
+    $rows = dbRows("SELECT b.id, b.user_id, b.room_id, b.booking_code, b.check_in, b.check_out, b.status, b.nights
                     FROM bookings b
                     WHERE b.status NOT IN ('cancelled', 'rejected', 'checked_out')
                       AND b.check_out >= CURDATE()
@@ -152,87 +152,108 @@ function getAllRoomsActiveBookingsMap(): array {
     return $map;
 }
 
-// ---- Determine real-time occupancy and booking status of a room ----
-function getRoomOccupancyStatus(int $roomId, string $roomBaseStatus = 'available', ?array $preloadedBookings = null): array {
+// ---- Determine real-time occupancy and booking status of a room (Gray = Your Booking, Red = Booked by Others, Green = Available) ----
+function getRoomOccupancyStatus(int $roomId, string $roomBaseStatus = 'available', ?array $preloadedBookings = null, ?int $viewerUserId = null): array {
+    if ($viewerUserId === null && function_exists('isLoggedIn') && isLoggedIn() && function_exists('isUser') && isUser()) {
+        $viewerUserId = currentUserId();
+    }
+
     if ($roomBaseStatus === 'maintenance') {
         return [
-            'state'        => 'maintenance',
-            'badge_class'  => 'badge-warning',
-            'label'        => 'Maintenance',
-            'subtitle'     => 'Temporarily closed for maintenance',
-            'tag_html'     => '<span class="badge badge-warning"><i class="fa-solid fa-wrench"></i> Maintenance</span>',
-            'is_bookable'  => false,
-            'active_now'   => false,
-            'next_booking' => null,
-            'bookings'     => [],
+            'state'            => 'maintenance',
+            'badge_class'      => 'badge-booked-gray',
+            'card_state_class' => 'room-state-gray',
+            'label'            => 'Maintenance',
+            'subtitle'         => 'Temporarily closed for maintenance',
+            'tag_html'         => '<span class="badge badge-booked-gray"><i class="fa-solid fa-wrench"></i> Maintenance</span>',
+            'is_bookable'      => false,
+            'active_now'       => false,
+            'current_until'    => null,
+            'next_booking'     => null,
+            'bookings'         => [],
         ];
     }
 
     $activeBookings = $preloadedBookings !== null ? $preloadedBookings : getRoomActiveBookings($roomId);
     $today = date('Y-m-d');
 
-    // 1. Is it currently occupied today? (check_in <= today < check_out)
+    // 1. Did the currently logged-in user book this room? -> GRAY ("Your Booking")
+    if ($viewerUserId !== null && $viewerUserId > 0) {
+        foreach ($activeBookings as $b) {
+            if ((int)($b['user_id'] ?? 0) === $viewerUserId) {
+                $fromDate = formatDate($b['check_in'], 'M d');
+                $toDate   = formatDate($b['check_out'], 'M d');
+                $isActiveToday = ($b['check_in'] <= $today && $b['check_out'] > $today);
+                return [
+                    'state'            => 'booked_by_me',
+                    'badge_class'      => 'badge-booked-gray',
+                    'card_state_class' => 'room-state-gray',
+                    'label'            => 'Your Booking (' . $fromDate . ' - ' . $toDate . ')',
+                    'subtitle'         => 'Booked by you: ' . $fromDate . ' – ' . $toDate,
+                    'tag_html'         => '<span class="badge badge-booked-gray" title="You booked this room (' . $fromDate . ' - ' . $toDate . ')"><i class="fa-solid fa-user-check"></i> Your Booking · ' . $fromDate . '–' . $toDate . '</span>',
+                    'is_bookable'      => true,
+                    'active_now'       => $isActiveToday,
+                    'current_until'    => $b['check_out'],
+                    'next_booking'     => $b,
+                    'bookings'         => $activeBookings,
+                ];
+            }
+        }
+    }
+
+    // 2. Is it currently occupied today by another guest? -> RED
     foreach ($activeBookings as $b) {
         if ($b['check_in'] <= $today && $b['check_out'] > $today) {
             $untilDate = formatDate($b['check_out'], 'M d, Y');
             return [
-                'state'         => 'occupied',
-                'badge_class'   => 'badge-danger',
-                'label'         => 'Occupied / Booked',
-                'subtitle'      => 'Occupied until ' . $untilDate,
-                'tag_html'      => '<span class="badge badge-danger" title="Currently occupied until ' . $untilDate . '"><i class="fa-solid fa-bed"></i> Booked until ' . formatDate($b['check_out'], 'M d') . '</span>',
-                'is_bookable'   => true, // Can still be reserved for future dates after check_out
-                'active_now'    => true,
-                'current_until' => $b['check_out'],
-                'next_booking'  => $b,
-                'bookings'      => $activeBookings,
+                'state'            => 'occupied',
+                'badge_class'      => 'badge-booked-red',
+                'card_state_class' => 'room-state-red',
+                'label'            => 'Booked / Occupied',
+                'subtitle'         => 'Booked until ' . $untilDate,
+                'tag_html'         => '<span class="badge badge-booked-red" title="Currently booked until ' . $untilDate . '"><i class="fa-solid fa-bed"></i> Booked until ' . formatDate($b['check_out'], 'M d') . '</span>',
+                'is_bookable'      => true,
+                'active_now'       => true,
+                'current_until'    => $b['check_out'],
+                'next_booking'     => $b,
+                'bookings'         => $activeBookings,
             ];
         }
     }
 
-    // 2. Does it have upcoming reservations?
+    // 3. Does it have upcoming reservations by another guest? -> RED ("Booked")
     if (!empty($activeBookings)) {
         $next = $activeBookings[0];
         $fromDate = formatDate($next['check_in'], 'M d');
         $toDate   = formatDate($next['check_out'], 'M d');
         return [
-            'state'        => 'reserved',
-            'badge_class'  => 'badge-warning',
-            'label'        => 'Reserved (' . $fromDate . ' - ' . $toDate . ')',
-            'subtitle'     => 'Reserved: ' . $fromDate . ' - ' . $toDate . ' · Other dates open',
-            'tag_html'     => '<span class="badge" style="background:rgba(234,179,8,0.22);color:#fde047;border:1px solid rgba(234,179,8,0.4);" title="Reserved ' . $fromDate . ' - ' . $toDate . '"><i class="fa-solid fa-calendar-check"></i> Booked ' . $fromDate . '–' . $toDate . '</span>',
-            'is_bookable'  => true,
-            'active_now'   => false,
-            'next_booking' => $next,
-            'bookings'     => $activeBookings,
+            'state'            => 'reserved',
+            'badge_class'      => 'badge-booked-red',
+            'card_state_class' => 'room-state-red',
+            'label'            => 'Booked (' . $fromDate . ' - ' . $toDate . ')',
+            'subtitle'         => 'Booked: ' . $fromDate . ' - ' . $toDate . ' · Other dates open',
+            'tag_html'         => '<span class="badge badge-booked-red" title="Booked by another guest (' . $fromDate . ' - ' . $toDate . ')"><i class="fa-solid fa-calendar-xmark"></i> Booked ' . $fromDate . '–' . $toDate . '</span>',
+            'is_bookable'      => true,
+            'active_now'       => false,
+            'current_until'    => $next['check_out'],
+            'next_booking'     => $next,
+            'bookings'         => $activeBookings,
         ];
     }
 
-    // 3. Fully available (or pending housekeeping turnaround)
-    if ($roomBaseStatus === 'dirty') {
-        return [
-            'state'        => 'dirty',
-            'badge_class'  => 'badge-warning',
-            'label'        => 'Housekeeping',
-            'subtitle'     => 'Undergoing room turnover cleaning',
-            'tag_html'     => '<span class="badge badge-warning"><i class="fa-solid fa-broom"></i> Housekeeping</span>',
-            'is_bookable'  => true,
-            'active_now'   => false,
-            'next_booking' => null,
-            'bookings'     => [],
-        ];
-    }
-
+    // 4. Unbooked / Open -> GREEN ("Available")
     return [
-        'state'        => 'available',
-        'badge_class'  => 'badge-success',
-        'label'        => 'Available',
-        'subtitle'     => 'Ready for instant check-in',
-        'tag_html'     => '<span class="badge badge-success"><i class="fa-solid fa-circle-check"></i> Available</span>',
-        'is_bookable'  => true,
-        'active_now'   => false,
-        'next_booking' => null,
-        'bookings'     => [],
+        'state'            => 'available',
+        'badge_class'      => 'badge-available-green',
+        'card_state_class' => 'room-state-green',
+        'label'            => 'Available',
+        'subtitle'         => 'Ready for instant booking',
+        'tag_html'         => '<span class="badge badge-available-green"><i class="fa-solid fa-circle-check"></i> Available</span>',
+        'is_bookable'      => true,
+        'active_now'       => false,
+        'current_until'    => null,
+        'next_booking'     => null,
+        'bookings'         => [],
     ];
 }
 
@@ -608,12 +629,20 @@ function isWeekend(string $date): bool {
     return $day >= 6;
 }
 
-// ---- Get room price for a date ----
-function getRoomPrice(array $room, string $date): float {
-    if ($room['weekend_rate'] && isWeekend($date)) {
-        return (float) $room['weekend_rate'];
-    }
-    return (float) $room['price_per_night'];
+// ---- Get room price for a date (Fixed flat rate — never fluctuates on weekends) ----
+function getRoomPrice(array $room, string $date = ''): float {
+    return (float) ($room['price_per_night'] ?? 0);
+}
+
+// ---- Configurable Extra Person / Child & Extra Bed Rates ----
+function getExtraPersonRate(): float {
+    $raw = function_exists('getSetting') ? getSetting('extra_person_rate', '300') : '300';
+    return max(0.0, round((float)$raw, 2));
+}
+
+function getExtraBedRate(): float {
+    $raw = function_exists('getSetting') ? getSetting('extra_bed_rate', '500') : '500';
+    return max(0.0, round((float)$raw, 2));
 }
 
 // ---- JSON decode safely ----
@@ -885,37 +914,48 @@ function getSafeRedirectUrl(?string $url, string $default = ''): string {
     return $default;
 }
 
-// ---- Shared Stay Quote Calculator (supports weekday + weekend_rate consistently across UI & API) ----
-function calculateStayQuote(float $weekdayRate, ?float $weekendRate, string $checkIn, string $checkOut): array {
-    $nights = calculateNights($checkIn, $checkOut);
-    $wknd = ($weekendRate !== null && $weekendRate > 0) ? (float)$weekendRate : $weekdayRate;
-    $total = 0.0;
-    $weekendNights = 0;
+// ---- Shared Stay Quote Calculator (Fixed flat nightly rate + optional Extra Person / Extra Bed fees) ----
+function calculateStayQuote(
+    float $weekdayRate,
+    ?float $weekendRate = null,
+    string $checkIn = '',
+    string $checkOut = '',
+    int $extraPersons = 0,
+    int $extraBeds = 0,
+    ?float $extraPersonRate = null,
+    ?float $extraBedRate = null
+): array {
+    $nights = ($checkIn !== '' && $checkOut !== '') ? calculateNights($checkIn, $checkOut) : 1;
+    $fixedRate = round(max(0.0, $weekdayRate), 2);
+    $roomSubtotal = round($nights * $fixedRate, 2);
 
-    try {
-        $cursor = new DateTime($checkIn);
-        for ($i = 0; $i < $nights; $i++) {
-            $dayStr = $cursor->format('Y-m-d');
-            if ($wknd > 0 && isWeekend($dayStr)) {
-                $total += $wknd;
-                $weekendNights++;
-            } else {
-                $total += $weekdayRate;
-            }
-            $cursor->modify('+1 day');
-        }
-    } catch (Throwable $e) {
-        $total = $nights * $weekdayRate;
-    }
+    $epCount = max(0, $extraPersons);
+    $ebCount = max(0, $extraBeds);
+    $epRate  = round(max(0.0, $extraPersonRate ?? getExtraPersonRate()), 2);
+    $ebRate  = round(max(0.0, $extraBedRate ?? getExtraBedRate()), 2);
+
+    $epFee   = round($epCount * $epRate * $nights, 2);
+    $ebFee   = round($ebCount * $ebRate * $nights, 2);
+    $extrasTotal = round($epFee + $ebFee, 2);
+    $total   = round($roomSubtotal + $extrasTotal, 2);
 
     return [
-        'nights'          => $nights,
-        'weekday_nights'  => $nights - $weekendNights,
-        'weekend_nights'  => $weekendNights,
-        'weekday_rate'    => round($weekdayRate, 2),
-        'weekend_rate'    => round($wknd, 2),
-        'estimated_total' => round($total, 2),
-        'formatted_total' => formatCurrency($total),
+        'nights'            => $nights,
+        'weekday_nights'    => $nights,
+        'weekend_nights'    => 0,
+        'room_rate'         => $fixedRate,
+        'weekday_rate'      => $fixedRate,
+        'weekend_rate'      => $fixedRate,
+        'room_subtotal'     => $roomSubtotal,
+        'extra_persons'     => $epCount,
+        'extra_beds'        => $ebCount,
+        'extra_person_rate' => $epRate,
+        'extra_bed_rate'    => $ebRate,
+        'extra_person_fee'  => $epFee,
+        'extra_bed_fee'     => $ebFee,
+        'extras_total'      => $extrasTotal,
+        'estimated_total'   => $total,
+        'formatted_total'   => formatCurrency($total),
     ];
 }
 
@@ -1923,7 +1963,72 @@ function getAdminTempPasswordForRow(array $userRow): ?string {
 }
 
 /**
- * Shared Admin table badge renderer for masked/revealable/copyable temporary credentials.
+ * Idempotently ensure fixed-pricing & extra-person / extra-bed columns exist on bookings/rooms/settings
+ * (safety bridge if migration 0022 was not yet executed via CLI).
+ */
+function ensureBookingPricingAndExtrasSchema(): bool {
+    static $ready = null;
+    if ($ready !== null) {
+        return $ready;
+    }
+    if (!function_exists('isDbAvailable') || !isDbAvailable()) {
+        return false;
+    }
+    try {
+        $cols = [];
+        foreach (dbRows("SHOW COLUMNS FROM `bookings`") as $c) {
+            $cols[strtolower((string)$c['Field'])] = true;
+        }
+
+        $needsMigration = false;
+        if (!isset($cols['extra_persons'])) {
+            dbExec("ALTER TABLE `bookings` ADD COLUMN `extra_persons` INT(5) NOT NULL DEFAULT 0 AFTER `num_guests`");
+            $needsMigration = true;
+        }
+        if (!isset($cols['extra_beds'])) {
+            dbExec("ALTER TABLE `bookings` ADD COLUMN `extra_beds` INT(5) NOT NULL DEFAULT 0 AFTER `extra_persons`");
+            $needsMigration = true;
+        }
+        if (!isset($cols['room_rate'])) {
+            dbExec("ALTER TABLE `bookings` ADD COLUMN `room_rate` DECIMAL(10,2) DEFAULT NULL AFTER `nights`");
+            $needsMigration = true;
+        }
+        if (!isset($cols['extra_person_fee'])) {
+            dbExec("ALTER TABLE `bookings` ADD COLUMN `extra_person_fee` DECIMAL(10,2) NOT NULL DEFAULT 0.00 AFTER `subtotal`");
+            $needsMigration = true;
+        }
+        if (!isset($cols['extra_bed_fee'])) {
+            dbExec("ALTER TABLE `bookings` ADD COLUMN `extra_bed_fee` DECIMAL(10,2) NOT NULL DEFAULT 0.00 AFTER `extra_person_fee`");
+            $needsMigration = true;
+        }
+
+        if ($needsMigration) {
+            dbExec("UPDATE `rooms` SET `weekend_rate` = NULL WHERE `weekend_rate` IS NOT NULL");
+            dbExec("UPDATE `bookings` SET `room_rate` = ROUND(`subtotal` / GREATEST(`nights`, 1), 2) WHERE `room_rate` IS NULL");
+            dbExec(
+                "INSERT IGNORE INTO `settings` (`key`, `value`, `description`) VALUES
+                 ('extra_person_rate', '300', 'Additional fee per extra person or child per night (PHP)'),
+                 ('extra_bed_rate', '500', 'Additional fee per extra bed per night (PHP)')"
+            );
+            clearSettingsCache();
+            try {
+                if (dbRow("SHOW TABLES LIKE 'schema_migrations'")) {
+                    dbExec("INSERT IGNORE INTO schema_migrations (migration) VALUES ('0022_fixed_pricing_extras_and_reports.sql')");
+                }
+            } catch (\Throwable $e) {}
+        }
+
+        $ready = true;
+        return true;
+    } catch (\Throwable $e) {
+        error_log('ensureBookingPricingAndExtrasSchema failed: ' . $e->getMessage());
+        $ready = false;
+        return false;
+    }
+}
+
+/**
+ * Render a shared Admin table badge renderer for masked/revealable/copyable temporary credentials.
  */
 function renderAdminCredentialBadge(?string $tempPlain, bool $hasResetLink = false): string {
     if ($tempPlain !== null && $tempPlain !== '') {

@@ -6,36 +6,26 @@ namespace MarvelousHotel\Services;
 class RoomService
 {
     /**
-     * Pure stay quote calculation (DB-free, unit-testable).
+     * Pure stay quote calculation (DB-free, unit-testable, fixed flat nightly rate).
      */
     public function calculateStayQuote(float $weekdayRate, float $weekendRate, string $checkIn, string $checkOut): array
     {
         if (\function_exists('calculateStayQuote')) {
-            return \calculateStayQuote($weekdayRate, $weekendRate, $checkIn, $checkOut);
+            return \calculateStayQuote($weekdayRate, null, $checkIn, $checkOut);
         }
         $nights = \calculateNights($checkIn, $checkOut);
-        $total = 0.0;
-        $weekendNights = 0;
-
-        $cursor = new \DateTime($checkIn);
-        for ($i = 0; $i < $nights; $i++) {
-            $dayStr = $cursor->format('Y-m-d');
-            if ($weekendRate > 0 && \isWeekend($dayStr)) {
-                $total += $weekendRate;
-                $weekendNights++;
-            } else {
-                $total += $weekdayRate;
-            }
-            $cursor->modify('+1 day');
-        }
+        $fixedRate = round(max(0.0, $weekdayRate), 2);
+        $total = round($nights * $fixedRate, 2);
 
         return [
             'nights'           => $nights,
-            'weekday_nights'   => $nights - $weekendNights,
-            'weekend_nights'   => $weekendNights,
-            'weekday_rate'     => round($weekdayRate, 2),
-            'weekend_rate'     => round($weekendRate > 0 ? $weekendRate : $weekdayRate, 2),
-            'estimated_total'  => round($total, 2),
+            'weekday_nights'   => $nights,
+            'weekend_nights'   => 0,
+            'room_rate'        => $fixedRate,
+            'weekday_rate'     => $fixedRate,
+            'weekend_rate'     => $fixedRate,
+            'room_subtotal'    => $total,
+            'estimated_total'  => $total,
             'formatted_total'  => \formatCurrency($total),
         ];
     }
@@ -159,7 +149,7 @@ class RoomService
 
         $quote = $this->calculateStayQuote(
             (float)$room['price_per_night'],
-            (float)($room['weekend_rate'] ?? $room['price_per_night']),
+            (float)$room['price_per_night'],
             $checkIn,
             $checkOut
         );
@@ -211,7 +201,7 @@ class RoomService
             'floor'           => (int)($row['floor'] ?? 1),
             'capacity'        => (int)($row['capacity'] ?? 1),
             'price_per_night' => (float)$row['price_per_night'],
-            'weekend_rate'    => (float)($row['weekend_rate'] ?? $row['price_per_night']),
+            'weekend_rate'    => (float)$row['price_per_night'],
             'status'          => (string)$row['status'],
             'available'       => $isAvailable,
             'amenities'       => is_array($amenities) ? $amenities : [],

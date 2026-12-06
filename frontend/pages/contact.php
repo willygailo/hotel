@@ -4,12 +4,7 @@ require_once __DIR__ . '/../../backend/core/db.php';
 require_once __DIR__ . '/../../backend/core/session.php';
 require_once __DIR__ . '/../../backend/core/functions.php';
 
-// MAIN WEBSITE GATE: dapat naka-login (register/login) bago makapasok
-if (!isLoggedIn()) {
-    header('Location: ' . SITE_URL . '/auth/welcome.php?redirect=' . urlencode($_SERVER['REQUEST_URI'] ?? '/hotel/contact.php'));
-    exit;
-}
-
+// Public Website: Visitors can view Contact Us and send inquiries without logging in
 if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
     releaseReadOnlySession();
 }

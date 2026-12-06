@@ -273,7 +273,9 @@ function buildInteractiveRoomCard(array $room, ?float $budget = null, string $la
         $badgeText = ($lang === 'en') ? "Fits your ₱" . number_format($budget, 0) . " budget" : "Pasok sa ₱" . number_format($budget, 0) . " badyet";
     }
 
-    $bookUrl     = SITE_URL . '/user/booking.php?room_id=' . $roomId;
+    $bookUrl     = isLoggedIn()
+        ? (SITE_URL . '/user/booking.php?room_id=' . $roomId)
+        : (SITE_URL . '/auth/welcome.php?redirect=' . urlencode('user/booking.php?room_id=' . $roomId));
     $viewUrl     = SITE_URL . '/rooms.php?q=' . urlencode((string)($room['name'] ?? 'Standard'));
     $imgUrl      = roomThumbUrl($room['thumbnail'] ?? '');
     $fallbackImg = ASSETS_URL . '/images/rooms/default-room.jpg';

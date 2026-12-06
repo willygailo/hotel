@@ -4,7 +4,13 @@ require_once __DIR__ . '/../../backend/core/db.php';
 require_once __DIR__ . '/../../backend/core/session.php';
 require_once __DIR__ . '/../../backend/core/functions.php';
 
+if (!isLoggedIn()) {
+    setFlash('info', 'Please create an account or log in first before booking a room.');
+    header('Location: ' . SITE_URL . '/auth/welcome.php?redirect=' . urlencode($_SERVER['REQUEST_URI'] ?? '/hotel/user/booking.php'));
+    exit;
+}
 requireRole('user');
+ensureBookingPricingAndExtrasSchema();
 
 $userId = currentUserId();
 $user   = dbRow("SELECT * FROM users WHERE id = ?", [$userId]);
@@ -40,24 +46,28 @@ $defaultRoomImg = ASSETS_URL . '/images/rooms/default-room.jpg';
 
 $roomOccupancyMap = [];
 $roomsClientMap = [];
+$extraPersonRate = getExtraPersonRate();
+$extraBedRate    = getExtraBedRate();
 foreach ($rooms as $rm) {
     $rid = (int)$rm['id'];
-    $occ = getRoomOccupancyStatus($rid, $rm['status'], $allBookingsMap[$rid] ?? []);
+    $occ = getRoomOccupancyStatus($rid, $rm['status'], $allBookingsMap[$rid] ?? [], (int)$userId);
     $roomOccupancyMap[$rid] = $occ;
     $roomsClientMap[$rid] = [
-        'id'              => $rid,
-        'name'            => (string)$rm['name'],
-        'room_number'     => (string)($rm['room_number'] ?? ''),
-        'type_name'       => (string)($rm['type_name'] ?? 'Room'),
-        'floor'           => (int)($rm['floor'] ?? 1),
-        'capacity'        => (int)($rm['capacity'] ?? 1),
-        'price_per_night' => (float)$rm['price_per_night'],
-        'weekend_rate'    => ($rm['weekend_rate'] !== null && (float)$rm['weekend_rate'] > 0) ? (float)$rm['weekend_rate'] : (float)$rm['price_per_night'],
-        'description'     => (string)($rm['description'] ?? ''),
-        'amenities'       => safeJson($rm['amenities'] ?? null),
-        'thumbnail_url'   => roomThumbUrl($rm['thumbnail'] ?? null),
-        'status_state'    => (string)$occ['state'],
-        'status_label'    => (string)$occ['label'],
+        'id'               => $rid,
+        'name'             => (string)$rm['name'],
+        'room_number'      => (string)($rm['room_number'] ?? ''),
+        'type_name'        => (string)($rm['type_name'] ?? 'Room'),
+        'floor'            => (int)($rm['floor'] ?? 1),
+        'capacity'         => (int)($rm['capacity'] ?? 1),
+        'price_per_night'  => (float)$rm['price_per_night'],
+        'weekend_rate'     => (float)$rm['price_per_night'],
+        'is_dorm'          => (!empty($rm['is_dorm']) || strcasecmp((string)($rm['type_name'] ?? ''), 'Dormitory') === 0),
+        'description'      => (string)($rm['description'] ?? ''),
+        'amenities'        => safeJson($rm['amenities'] ?? null),
+        'thumbnail_url'    => roomThumbUrl($rm['thumbnail'] ?? null),
+        'status_state'     => (string)$occ['state'],
+        'status_label'     => (string)$occ['label'],
+        'card_state_class' => (string)($occ['card_state_class'] ?? 'room-state-green'),
     ];
 }
 
@@ -86,6 +96,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $checkIn       = $_POST['check_in'] ?? '';
         $checkOut      = $_POST['check_out'] ?? '';
         $guests        = (int)($_POST['guests'] ?? 1);
+        $extraPersons  = max(0, min(6, (int)($_POST['extra_persons'] ?? 0)));
+        $extraBeds     = max(0, min(4, (int)($_POST['extra_beds'] ?? 0)));
         $requests      = trim($_POST['special_requests'] ?? '');
         $paymentMethod = $_POST['payment_method'] ?? 'maya';
         $actionMode    = $_POST['action_mode'] ?? 'book_and_pay'; // 'book_and_pay' or 'book_only'
@@ -144,16 +156,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             if ($proofFile) deleteUpload($proofFile);
                             $error = 'This room was just booked by another guest for those dates. Please choose another date or room.';
                         } else {
-                        $quote       = calculateStayQuote((float)$room['price_per_night'], $room['weekend_rate'] !== null ? (float)$room['weekend_rate'] : null, $checkIn, $checkOut);
-                        $nights      = $quote['nights'];
-                        $totalAmount = $quote['estimated_total'];
-                        $bookingCode = generateBookingCode();
+                        $lockedRoomRate = round((float)$room['price_per_night'], 2);
+                        $quote          = calculateStayQuote($lockedRoomRate, null, $checkIn, $checkOut, $extraPersons, $extraBeds, $extraPersonRate, $extraBedRate);
+                        $nights         = $quote['nights'];
+                        $roomSubtotal   = $quote['room_subtotal'];
+                        $epFee          = $quote['extra_person_fee'];
+                        $ebFee          = $quote['extra_bed_fee'];
+                        $totalAmount    = $quote['estimated_total'];
+                        $bookingCode    = generateBookingCode();
 
-                        // 1. Insert Booking Record
+                        // 1. Insert Booking Record (with locked room_rate + itemized extra person / extra bed fees)
                         $bookingId = dbInsert(
-                            "INSERT INTO bookings (booking_code, user_id, room_id, check_in, check_out, num_guests, nights, subtotal, total_amount, special_requests, payment_method, status) 
-                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')",
-                            [$bookingCode, $userId, $roomId, $checkIn, $checkOut, $guests, $nights, $totalAmount, $totalAmount, $requests, $paymentMethod]
+                            "INSERT INTO bookings (booking_code, user_id, room_id, check_in, check_out, num_guests, extra_persons, extra_beds, nights, room_rate, subtotal, extra_person_fee, extra_bed_fee, total_amount, special_requests, payment_method, status) 
+                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')",
+                            [$bookingCode, $userId, $roomId, $checkIn, $checkOut, $guests, $extraPersons, $extraBeds, $nights, $lockedRoomRate, $roomSubtotal, $epFee, $ebFee, $totalAmount, $requests, $paymentMethod]
                         );
 
                         // 2. If guest submitted payment proof simultaneously in the pop-up modal
@@ -420,6 +436,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 <button type="button" class="btn btn-ghost btn-sm bk-cat-btn" onclick="filterBookingPicker('hotel', this)" style="border:1px solid rgba(201,168,76,0.35);"><i class="fa-solid fa-moon" style="color:var(--gold);"></i> Hotel Rooms · Overnight (<?= $bkHotelCnt ?>)</button>
                 <button type="button" class="btn btn-ghost btn-sm bk-cat-btn" onclick="filterBookingPicker('dormitory', this)" style="border:1px solid rgba(96,165,250,0.35);"><i class="fa-solid fa-building" style="color:#60a5fa;"></i> Dormitory (<?= $bkDormCnt ?>)</button>
               </div>
+              <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:12px;font-size:0.76rem;color:var(--text-muted);">
+                <span><i class="fa-solid fa-circle" style="color:#22c55e;font-size:0.55rem;"></i> Green = Available</span>
+                <span><i class="fa-solid fa-circle" style="color:#ef4444;font-size:0.55rem;"></i> Red = Booked by Others</span>
+                <span><i class="fa-solid fa-circle" style="color:#94a3b8;font-size:0.55rem;"></i> Gray = Your Booking</span>
+              </div>
               <div class="booking-room-picker-grid" id="bookingRoomPickerGrid">
                 <?php foreach ($rooms as $rm):
                   $rid = (int)$rm['id'];
@@ -427,8 +448,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                   $thumbUrl = roomThumbUrl($rm['thumbnail'] ?? null);
                   $isSelected = ($selectedRoomId === $rid);
                   $isDorm = strcasecmp((string)($rm['type_name'] ?? ''), 'Dormitory') === 0;
+                  $cardStateCls = $occ['card_state_class'] ?? 'room-state-green';
                 ?>
-                  <div class="booking-room-card<?= $isSelected ? ' selected' : '' ?>"
+                  <div class="booking-room-card <?= h($cardStateCls) ?><?= $isSelected ? ' selected' : '' ?>"
                        data-room-id="<?= $rid ?>"
                        data-room-cat="<?= $isDorm ? 'dormitory' : 'hotel' ?>"
                        role="button"
@@ -480,10 +502,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
               <?php foreach ($rooms as $rm): 
                 $occ = $roomOccupancyMap[$rm['id']];
                 $statusSuffix = '';
-                if ($occ['state'] === 'occupied') {
-                    $statusSuffix = ' · [Occupied until ' . formatDate($occ['current_until'], 'M d') . ' · Advance Bookings Open]';
+                if ($occ['state'] === 'booked_by_me') {
+                    $statusSuffix = ' · [Your Booking · ' . formatDate($occ['next_booking']['check_in'], 'M d') . '–' . formatDate($occ['next_booking']['check_out'], 'M d') . ']';
+                } elseif ($occ['state'] === 'occupied') {
+                    $statusSuffix = ' · [Booked until ' . formatDate($occ['current_until'], 'M d') . ' · Advance Dates Open]';
                 } elseif ($occ['state'] === 'reserved') {
-                    $statusSuffix = ' · [Reserved ' . formatDate($occ['next_booking']['check_in'], 'M d') . '–' . formatDate($occ['next_booking']['check_out'], 'M d') . ' · Other Dates Open]';
+                    $statusSuffix = ' · [Booked ' . formatDate($occ['next_booking']['check_in'], 'M d') . '–' . formatDate($occ['next_booking']['check_out'], 'M d') . ' · Other Dates Open]';
                 } else {
                     $statusSuffix = ' · [Available Now]';
                 }
@@ -584,11 +608,51 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             </div>
           </div>
 
-          <!-- 3. Pax Count -->
-          <?php $prefillGuests = max(1, min(10, (int)($_POST['guests'] ?? ($_GET['guests'] ?? 1)))); ?>
+          <!-- 3. Pax Count + Additional Companion / Child & Extra Bed -->
+          <?php
+            $prefillGuests       = max(1, min(10, (int)($_POST['guests'] ?? ($_GET['guests'] ?? 1))));
+            $prefillExtraPersons = max(0, min(6, (int)($_POST['extra_persons'] ?? 0)));
+            $prefillExtraBeds    = max(0, min(4, (int)($_POST['extra_beds'] ?? 0)));
+          ?>
           <div class="form-group">
-            <label class="form-label">Number of Pax (Persons)</label>
-            <input type="number" name="guests" id="guestsCount" class="form-control" value="<?= $prefillGuests ?>" min="1" max="10">
+            <label class="form-label">Number of Pax (Included in Room Capacity)</label>
+            <input type="number" name="guests" id="guestsCount" class="form-control" value="<?= $prefillGuests ?>" min="1" max="10" onchange="updatePriceCalculator()">
+            <small style="color:var(--text-muted);font-size:0.75rem;">Base guest count covered by the standard room rate.</small>
+          </div>
+
+          <div style="background:rgba(201,168,76,0.06);border:1px solid rgba(201,168,76,0.28);border-radius:12px;padding:16px 18px;margin-bottom:18px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+              <div style="font-weight:700;color:#fff;font-size:0.9rem;">
+                <i class="fa-solid fa-child-reaching" style="color:var(--gold);margin-right:6px;"></i>
+                Additional Companion / Child &amp; Extra Bed (Optional)
+              </div>
+              <span class="badge badge-gold" style="font-size:0.68rem;">Auto-Added to Payment</span>
+            </div>
+            <p style="font-size:0.78rem;color:var(--text-muted);margin:0 0 12px;line-height:1.45;">
+              May kasamang anak o extra companion kahit pang-2 pax lang ang kwarto? Piliin sa ibaba ang dagdag na tao at extra bed para awtomatikong maisama sa bayad.
+            </p>
+            <div class="form-row-2col">
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label" style="font-size:0.76rem;">Additional Person / Child (+<?= formatCurrency($extraPersonRate) ?>/night)</label>
+                <select name="extra_persons" id="extraPersonsCount" class="form-control" onchange="onExtraPersonsChanged()">
+                  <?php for ($ep = 0; $ep <= 6; $ep++): ?>
+                    <option value="<?= $ep ?>" <?= $prefillExtraPersons === $ep ? 'selected' : '' ?>>
+                      <?= $ep === 0 ? 'None (0 Extra Person)' : $ep . ($ep === 1 ? ' Extra Person / Child' : ' Extra Persons / Children') . ' (+' . formatCurrency($ep * $extraPersonRate) . '/night)' ?>
+                    </option>
+                  <?php endfor; ?>
+                </select>
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label" style="font-size:0.76rem;">Add Extra Bed (+<?= formatCurrency($extraBedRate) ?>/night)</label>
+                <select name="extra_beds" id="extraBedsCount" class="form-control" onchange="updatePriceCalculator()">
+                  <?php for ($eb = 0; $eb <= 4; $eb++): ?>
+                    <option value="<?= $eb ?>" <?= $prefillExtraBeds === $eb ? 'selected' : '' ?>>
+                      <?= $eb === 0 ? 'None (0 Extra Bed)' : $eb . ($eb === 1 ? ' Extra Bed' : ' Extra Beds') . ' (+' . formatCurrency($eb * $extraBedRate) . '/night)' ?>
+                    </option>
+                  <?php endfor; ?>
+                </select>
+              </div>
+            </div>
           </div>
 
           <!-- 4. Special Requests -->
@@ -604,7 +668,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
               <div>
                 <div style="font-size:0.75rem;text-transform:uppercase;color:var(--text-muted);letter-spacing:0.5px;">Stay Summary</div>
                 <div style="color:#fff;font-weight:600;font-size:0.95rem;margin-top:2px;" id="summaryRoomName">Select a room and stay dates</div>
-                <div style="font-size:0.8rem;color:var(--text-muted);margin-top:2px;" id="summaryDatesText">0 nights · Rate: ₱0.00/night</div>
+                <div style="font-size:0.8rem;color:var(--text-muted);margin-top:2px;" id="summaryDatesText">0 nights · Fixed Rate: ₱0.00/night</div>
+                <div style="font-size:0.78rem;color:#facc15;margin-top:3px;display:none;" id="summaryExtrasText"></div>
               </div>
             </div>
             <div style="text-align:right;">
@@ -660,6 +725,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             <div style="font-size:0.75rem;text-transform:uppercase;color:var(--text-muted);">Assigned Room</div>
             <div style="color:#fff;font-weight:700;font-size:1.05rem;" id="modalRoomName">--</div>
             <div style="font-size:0.8rem;color:var(--text-muted);" id="modalStayDates">--</div>
+            <div style="font-size:0.76rem;color:#facc15;margin-top:2px;display:none;" id="modalExtrasBreakdown"></div>
           </div>
         </div>
         <div style="text-align:right;">
@@ -855,6 +921,9 @@ window.ROOM_ACTIVE_BOOKINGS = <?= json_encode($allBookingsMap, JSON_HEX_TAG | JS
 window.BOOKING_ROOMS_DATA = <?= json_encode($roomsClientMap, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
 window.DEFAULT_ROOM_IMG = <?= json_encode($defaultRoomImg, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
 window.TODAY_DATE = "<?= date('Y-m-d') ?>";
+window.CURRENT_USER_ID = <?= (int)$userId ?>;
+window.EXTRA_PERSON_RATE = <?= json_encode((float)$extraPersonRate) ?>;
+window.EXTRA_BED_RATE = <?= json_encode((float)$extraBedRate) ?>;
 
 let lightboxRoomId = null;
 
@@ -1023,7 +1092,19 @@ function formatLocalYmd(d) {
   return `${y}-${m}-${day}`;
 }
 
-function computeLocalStayQuote(roomId, fallbackPrice, checkInVal, checkOutVal) {
+let lastExtraPersonsVal = parseInt(document.getElementById('extraPersonsCount')?.value || '0', 10) || 0;
+function onExtraPersonsChanged() {
+  const epEl = document.getElementById('extraPersonsCount');
+  const ebEl = document.getElementById('extraBedsCount');
+  const epVal = epEl ? (parseInt(epEl.value, 10) || 0) : 0;
+  if (ebEl && lastExtraPersonsVal === 0 && epVal > 0 && (parseInt(ebEl.value, 10) || 0) === 0) {
+    ebEl.value = '1';
+  }
+  lastExtraPersonsVal = epVal;
+  updatePriceCalculator();
+}
+
+function computeLocalStayQuote(roomId, fallbackPrice, checkInVal, checkOutVal, extraPersons = 0, extraBeds = 0) {
   if (!checkInVal || !checkOutVal || checkInVal >= checkOutVal) {
     return null;
   }
@@ -1037,24 +1118,31 @@ function computeLocalStayQuote(roomId, fallbackPrice, checkInVal, checkOutVal) {
   if (diffDays <= 0) return null;
 
   const room = getRoomData(roomId);
-  const weekdayRate = room ? Number(room.price_per_night || 0) : Number(fallbackPrice || 0);
-  const weekendRate = (room && Number(room.weekend_rate || 0) > 0) ? Number(room.weekend_rate) : weekdayRate;
-  if (weekdayRate <= 0) return null;
+  const fixedRate = room ? Number(room.price_per_night || 0) : Number(fallbackPrice || 0);
+  if (fixedRate <= 0) return null;
 
-  let total = 0;
-  let weekendNights = 0;
-  const cursor = new Date(d1.getTime());
-  for (let i = 0; i < diffDays; i++) {
-    const dow = cursor.getDay(); // 0=Sun, 6=Sat (matches PHP date('N') >= 6)
-    if (dow === 0 || dow === 6) {
-      total += weekendRate;
-      weekendNights++;
-    } else {
-      total += weekdayRate;
-    }
-    cursor.setDate(cursor.getDate() + 1);
-  }
-  return { nights: diffDays, weekendNights, weekdayRate, weekendRate, total };
+  const roomSubtotal = diffDays * fixedRate;
+  const epCount = Math.max(0, parseInt(extraPersons, 10) || 0);
+  const ebCount = Math.max(0, parseInt(extraBeds, 10) || 0);
+  const epRate = Number(window.EXTRA_PERSON_RATE || 0);
+  const ebRate = Number(window.EXTRA_BED_RATE || 0);
+  const extraPersonFee = epCount * epRate * diffDays;
+  const extraBedFee = ebCount * ebRate * diffDays;
+  const extrasTotal = extraPersonFee + extraBedFee;
+  const total = roomSubtotal + extrasTotal;
+
+  return {
+    nights: diffDays,
+    weekdayRate: fixedRate,
+    weekendRate: fixedRate,
+    roomSubtotal,
+    extraPersons: epCount,
+    extraBeds: ebCount,
+    extraPersonFee,
+    extraBedFee,
+    extrasTotal,
+    total
+  };
 }
 
 function onRoomOrDateChanged(triggerSource) {
@@ -1118,26 +1206,39 @@ function checkRoomScheduleAndConflict() {
     if (headerTitle) headerTitle.textContent = 'Room Schedule: ' + roomName;
 
     if (bookings.length === 0) {
-      badgeContainer.innerHTML = '<span class="badge badge-success"><i class="fa-solid fa-circle-check"></i> Available - No Reserved Dates</span>';
+      badgeContainer.innerHTML = '<span class="badge badge-available-green"><i class="fa-solid fa-circle-check"></i> Available - No Reserved Dates</span>';
       detailsText.innerHTML = 'This room has no upcoming reservations on file. All dates are available for instant booking!';
-      chipsContainer.innerHTML = '<span style="font-size:0.8rem;color:#4ade80;"><i class="fa-solid fa-check"></i> 100% Free &amp; Open</span>';
+      chipsContainer.innerHTML = '<span style="font-size:0.8rem;color:#4ade80;"><i class="fa-solid fa-check"></i> 100% Free &amp; Open (Green)</span>';
     } else {
+      const hasMyBooking = bookings.some(b => Number(b.user_id || 0) === Number(window.CURRENT_USER_ID || 0));
       const isOccupiedToday = bookings.some(b => b.check_in <= today && b.check_out > today);
-      if (isOccupiedToday) {
-        badgeContainer.innerHTML = '<span class="badge badge-danger"><i class="fa-solid fa-bed"></i> Currently Booked / Occupied</span>';
-        detailsText.innerHTML = '⚠️ This room is currently occupied by another guest today. You can still reserve it for future dates outside of these booked periods:';
+      if (hasMyBooking) {
+        badgeContainer.innerHTML = '<span class="badge badge-booked-gray"><i class="fa-solid fa-user-check"></i> Your Booking</span>';
+        detailsText.innerHTML = 'You already have an active reservation on this room (shown in <strong>Gray</strong>). Other non-overlapping dates remain open:';
+      } else if (isOccupiedToday) {
+        badgeContainer.innerHTML = '<span class="badge badge-booked-red"><i class="fa-solid fa-bed"></i> Booked by Another Guest</span>';
+        detailsText.innerHTML = '⚠️ This room is currently booked by another guest today (shown in <strong style="color:#f87171;">Red</strong>). You can still reserve non-overlapping future dates:';
       } else {
-        badgeContainer.innerHTML = '<span class="badge badge-warning" style="background:rgba(234,179,8,0.22);color:#fde047;border:1px solid rgba(234,179,8,0.4);"><i class="fa-solid fa-calendar-check"></i> Has Reserved Dates</span>';
-        detailsText.innerHTML = 'This room has active bookings on file. <strong>Please select dates that do NOT overlap with the reserved periods below:</strong>';
+        badgeContainer.innerHTML = '<span class="badge badge-booked-red"><i class="fa-solid fa-calendar-xmark"></i> Booked on Specific Dates</span>';
+        detailsText.innerHTML = 'This room has active bookings by other guests. <strong>Please select dates that do NOT overlap with the red periods below:</strong>';
       }
 
       let chips = '';
       bookings.forEach(b => {
-        chips += `<div style="background:rgba(239,68,68,0.15);border:1px solid rgba(239,68,68,0.35);color:#fca5a5;border-radius:8px;padding:5px 10px;font-size:0.78rem;display:inline-flex;align-items:center;gap:6px;">
-          <i class="fa-solid fa-calendar-xmark" style="color:#f87171;"></i>
-          <strong>${b.display_dates}</strong>
-          <span style="opacity:0.75;font-size:0.72rem;">(#${b.booking_code})</span>
-        </div>`;
+        const isMine = Number(b.user_id || 0) === Number(window.CURRENT_USER_ID || 0);
+        if (isMine) {
+          chips += `<div style="background:rgba(148,163,184,0.22);border:1px solid rgba(148,163,184,0.55);color:#e2e8f0;border-radius:8px;padding:5px 10px;font-size:0.78rem;display:inline-flex;align-items:center;gap:6px;">
+            <i class="fa-solid fa-user-check" style="color:#cbd5e1;"></i>
+            <strong>${b.display_dates}</strong>
+            <span style="opacity:0.85;font-size:0.72rem;">(Your Booking #${b.booking_code})</span>
+          </div>`;
+        } else {
+          chips += `<div style="background:rgba(239,68,68,0.18);border:1px solid rgba(239,68,68,0.45);color:#fca5a5;border-radius:8px;padding:5px 10px;font-size:0.78rem;display:inline-flex;align-items:center;gap:6px;">
+            <i class="fa-solid fa-calendar-xmark" style="color:#f87171;"></i>
+            <strong>${b.display_dates}</strong>
+            <span style="opacity:0.75;font-size:0.72rem;">(Booked)</span>
+          </div>`;
+        }
       });
       chipsContainer.innerHTML = chips;
     }
@@ -1193,13 +1294,28 @@ function checkRoomScheduleAndConflict() {
   return false;
 }
 
+function formatExtrasBreakdownText(quote) {
+  if (!quote || quote.extrasTotal <= 0) return '';
+  const parts = [];
+  if (quote.extraPersons > 0) {
+    parts.push(`${quote.extraPersons} Extra Pax/Child (+₱${quote.extraPersonFee.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})})`);
+  }
+  if (quote.extraBeds > 0) {
+    parts.push(`${quote.extraBeds} Extra Bed (+₱${quote.extraBedFee.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})})`);
+  }
+  return parts.join(' · ');
+}
+
 function updatePriceCalculator() {
   const roomSelect = document.getElementById('roomSelect');
   const checkInInput = document.getElementById('checkInDate');
   const checkOutInput = document.getElementById('checkOutDate');
+  const epVal = parseInt(document.getElementById('extraPersonsCount')?.value || '0', 10) || 0;
+  const ebVal = parseInt(document.getElementById('extraBedsCount')?.value || '0', 10) || 0;
   
   const summaryRoomName = document.getElementById('summaryRoomName');
   const summaryDatesText = document.getElementById('summaryDatesText');
+  const summaryExtrasText = document.getElementById('summaryExtrasText');
   const summaryTotalText = document.getElementById('summaryTotalText');
 
   const selectedOption = roomSelect.options[roomSelect.selectedIndex];
@@ -1209,23 +1325,34 @@ function updatePriceCalculator() {
   const checkInVal = checkInInput.value;
   const checkOutVal = checkOutInput.value;
 
-  const quote = computeLocalStayQuote(roomSelect.value, price, checkInVal, checkOutVal);
+  const quote = computeLocalStayQuote(roomSelect.value, price, checkInVal, checkOutVal, epVal, ebVal);
   if (quote) {
     summaryRoomName.textContent = roomName;
-    const rateNote = (quote.weekendNights > 0 && quote.weekendRate !== quote.weekdayRate)
-      ? ` · Weekday ₱${quote.weekdayRate.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})} / Weekend ₱${quote.weekendRate.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}`
-      : ` · Rate: ₱${quote.weekdayRate.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}/night`;
-    summaryDatesText.textContent = quote.nights + (quote.nights === 1 ? ' night' : ' nights') + rateNote;
+    summaryDatesText.textContent = `${quote.nights} ${quote.nights === 1 ? 'night' : 'nights'} · Fixed Rate: ₱${quote.weekdayRate.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}/night (Room: ₱${quote.roomSubtotal.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})})`;
+    const extrasLine = formatExtrasBreakdownText(quote);
+    if (summaryExtrasText) {
+      if (extrasLine) {
+        summaryExtrasText.textContent = 'Additional: ' + extrasLine;
+        summaryExtrasText.style.display = 'block';
+      } else {
+        summaryExtrasText.textContent = '';
+        summaryExtrasText.style.display = 'none';
+      }
+    }
     summaryTotalText.textContent = '₱' + quote.total.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
     return;
   }
 
+  if (summaryExtrasText) {
+    summaryExtrasText.textContent = '';
+    summaryExtrasText.style.display = 'none';
+  }
   if (price > 0) {
     summaryRoomName.textContent = roomName;
-    summaryDatesText.textContent = 'Select check-in & check-out dates · Rate: ₱' + price.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + '/night';
+    summaryDatesText.textContent = 'Select check-in & check-out dates · Fixed Rate: ₱' + price.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + '/night';
   } else {
     summaryRoomName.textContent = 'Select a room and stay dates';
-    summaryDatesText.textContent = '0 nights · Rate: ₱0.00/night';
+    summaryDatesText.textContent = '0 nights · Fixed Rate: ₱0.00/night';
   }
   summaryTotalText.textContent = '₱0.00';
 }
@@ -1259,12 +1386,25 @@ function openPaymentModal() {
   const selectedOption = roomSelect.options[roomSelect.selectedIndex];
   const price = parseFloat(selectedOption.getAttribute('data-price')) || 0;
   const roomName = selectedOption.getAttribute('data-name') || selectedOption.text;
-  const quote = computeLocalStayQuote(roomSelect.value, price, checkIn, checkOut);
+  const epVal = parseInt(document.getElementById('extraPersonsCount')?.value || '0', 10) || 0;
+  const ebVal = parseInt(document.getElementById('extraBedsCount')?.value || '0', 10) || 0;
+  const quote = computeLocalStayQuote(roomSelect.value, price, checkIn, checkOut, epVal, ebVal);
   const diffDays = quote ? quote.nights : 1;
   const total = quote ? quote.total : price;
 
   document.getElementById('modalRoomName').textContent = roomName;
-  document.getElementById('modalStayDates').textContent = checkIn + ' to ' + checkOut + ' (' + diffDays + (diffDays === 1 ? ' night' : ' nights') + ')';
+  document.getElementById('modalStayDates').textContent = checkIn + ' to ' + checkOut + ' (' + diffDays + (diffDays === 1 ? ' night' : ' nights') + ' · Base ₱' + (quote ? quote.roomSubtotal : price).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ')';
+  const modalExtrasEl = document.getElementById('modalExtrasBreakdown');
+  const extrasLine = formatExtrasBreakdownText(quote);
+  if (modalExtrasEl) {
+    if (extrasLine) {
+      modalExtrasEl.textContent = '+ ' + extrasLine;
+      modalExtrasEl.style.display = 'block';
+    } else {
+      modalExtrasEl.textContent = '';
+      modalExtrasEl.style.display = 'none';
+    }
+  }
   document.getElementById('modalTotalAmount').textContent = '₱' + total.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
 
   const modalThumb = document.getElementById('modalRoomThumb');

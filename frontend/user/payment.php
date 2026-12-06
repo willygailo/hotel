@@ -5,6 +5,7 @@ require_once __DIR__ . '/../../backend/core/session.php';
 require_once __DIR__ . '/../../backend/core/functions.php';
 
 requireRole('user');
+ensureBookingPricingAndExtrasSchema();
 
 $userId = currentUserId();
 
@@ -21,7 +22,7 @@ if (!$kyc['is_verified']) {
 }
 
 $bookingId = (int)($_GET['booking_id'] ?? 0);
-$booking = dbRow("SELECT b.*, r.name as room_name, r.room_number, r.thumbnail FROM bookings b JOIN rooms r ON b.room_id = r.id WHERE b.id = ? AND b.user_id = ?", [$bookingId, $userId]);
+$booking = dbRow("SELECT b.*, r.name as room_name, r.room_number, r.thumbnail, r.price_per_night, r.capacity FROM bookings b JOIN rooms r ON b.room_id = r.id WHERE b.id = ? AND b.user_id = ?", [$bookingId, $userId]);
 $defaultRoomImg = ASSETS_URL . '/images/rooms/default-room.jpg';
 
 if (!$booking) {
@@ -47,6 +48,13 @@ if ($existingPayment) {
 }
 
 releaseReadOnlySession();
+
+$extraPersonRate = getExtraPersonRate();
+$extraBedRate    = getExtraBedRate();
+$stayNights      = max(1, (int)($booking['nights'] ?? 1));
+$lockedRoomRate  = round((float)($booking['room_rate'] ?? ($booking['subtotal'] / $stayNights)), 2);
+$baseRoomSub     = round((float)($booking['subtotal'] ?? ($lockedRoomRate * $stayNights)), 2);
+$bookingDiscount = round((float)($booking['discount'] ?? 0), 2);
 
 // Payment Channel Settings
 $mayaName   = getSetting('hotel_maya_name', 'WILLY GAILO');
@@ -97,14 +105,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         if (empty($error)) {
-            dbInsert(
-                "INSERT INTO payments (booking_id, user_id, amount, method, reference_number, proof_image, status, notes) 
-                 VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)",
-                [$bookingId, $userId, $booking['total_amount'], $method, $refNum, $proofFile, $notes]
-            );
+            $newExtraPersons = max(0, min(6, (int)($_POST['extra_persons'] ?? ($booking['extra_persons'] ?? 0))));
+            $newExtraBeds    = max(0, min(4, (int)($_POST['extra_beds'] ?? ($booking['extra_beds'] ?? 0))));
+            $newEpFee        = round($newExtraPersons * $extraPersonRate * $stayNights, 2);
+            $newEbFee        = round($newExtraBeds * $extraBedRate * $stayNights, 2);
+            $finalAmount     = max(0.0, round($baseRoomSub + $newEpFee + $newEbFee - $bookingDiscount, 2));
+
+            $pdo = getDB();
+            $pdo->beginTransaction();
+            try {
+                dbExec(
+                    "UPDATE bookings
+                     SET extra_persons = ?, extra_beds = ?, extra_person_fee = ?, extra_bed_fee = ?, total_amount = ?, payment_method = ?
+                     WHERE id = ? AND user_id = ?",
+                    [$newExtraPersons, $newExtraBeds, $newEpFee, $newEbFee, $finalAmount, $method, $bookingId, $userId]
+                );
+
+                dbInsert(
+                    "INSERT INTO payments (booking_id, user_id, amount, method, reference_number, proof_image, status, notes) 
+                     VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)",
+                    [$bookingId, $userId, $finalAmount, $method, $refNum, $proofFile, $notes]
+                );
+                $pdo->commit();
+            } catch (Throwable $txErr) {
+                if ($pdo->inTransaction()) $pdo->rollBack();
+                if ($proofFile) deleteUpload($proofFile);
+                throw $txErr;
+            }
 
             createNotification($userId, 'Payment Submitted', "Your receipt for booking #{$booking['booking_code']} has been received. Verification is in progress.", 'payment');
-            auditLog('Uploaded Payment Proof', 'User Module', "Payment proof uploaded for Booking #{$booking['booking_code']}");
+            auditLog('Uploaded Payment Proof', 'User Module', "Payment proof uploaded for Booking #{$booking['booking_code']} (Amount: ₱" . number_format($finalAmount, 2) . ", Extra Pax: {$newExtraPersons}, Extra Bed: {$newExtraBeds})");
 
             setFlash('success', 'Your receipt has been submitted! Our team will verify it as soon as possible.');
             header("Location: payment-history.php");
@@ -314,7 +344,43 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         </div>
         <div style="text-align:right;">
           <div style="font-size:0.8rem;color:var(--text-muted);">Total Amount Payable</div>
-          <div style="color:var(--gold);font-size:1.5rem;font-weight:700;letter-spacing:-0.5px;"><?= formatCurrency($booking['total_amount']) ?></div>
+          <div style="color:var(--gold);font-size:1.5rem;font-weight:700;letter-spacing:-0.5px;" id="payTopTotalDisplay"><?= formatCurrency((float)$booking['total_amount']) ?></div>
+          <div style="font-size:0.75rem;color:var(--text-muted);" id="payTopBreakdownDisplay">
+            Room: <?= formatCurrency($baseRoomSub) ?> (<?= $stayNights ?> night<?= $stayNights > 1 ? 's' : '' ?> · <?= (int)$booking['num_guests'] ?> pax)
+          </div>
+        </div>
+      </div>
+
+      <!-- Optional Extra Companion / Child & Extra Bed Adjustment Before Paying -->
+      <div style="margin-top:14px;background:rgba(201,168,76,0.06);border:1px solid rgba(201,168,76,0.28);border-radius:12px;padding:14px 16px;">
+        <div style="font-weight:700;color:#fff;font-size:0.88rem;margin-bottom:4px;">
+          <i class="fa-solid fa-child-reaching" style="color:var(--gold);margin-right:6px;"></i>
+          Additional Companion / Child &amp; Extra Bed
+        </div>
+        <p style="font-size:0.78rem;color:var(--text-muted);margin:0 0 10px;">
+          May kasama bang anak o extra person na lampas sa binook na <?= (int)$booking['num_guests'] ?> pax? Piliin sa ibaba para awtomatikong ma-update ang babayaran bago mag-scan ng QR.
+        </p>
+        <div class="form-row-2col">
+          <div class="form-group" style="margin-bottom:0;">
+            <label class="form-label" style="font-size:0.75rem;">Additional Person / Child (+<?= formatCurrency($extraPersonRate) ?>/night)</label>
+            <select id="payExtraPersonsSelect" class="form-control" onchange="syncPayExtrasChanged(true)">
+              <?php for ($ep = 0; $ep <= 6; $ep++): ?>
+                <option value="<?= $ep ?>" <?= (int)($booking['extra_persons'] ?? 0) === $ep ? 'selected' : '' ?>>
+                  <?= $ep === 0 ? 'None (0 Extra Person)' : $ep . ' Extra Pax/Child (+' . formatCurrency($ep * $extraPersonRate * $stayNights) . ')' ?>
+                </option>
+              <?php endfor; ?>
+            </select>
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label class="form-label" style="font-size:0.75rem;">Add Extra Bed (+<?= formatCurrency($extraBedRate) ?>/night)</label>
+            <select id="payExtraBedsSelect" class="form-control" onchange="syncPayExtrasChanged(false)">
+              <?php for ($eb = 0; $eb <= 4; $eb++): ?>
+                <option value="<?= $eb ?>" <?= (int)($booking['extra_beds'] ?? 0) === $eb ? 'selected' : '' ?>>
+                  <?= $eb === 0 ? 'None (0 Extra Bed)' : $eb . ' Extra Bed (+' . formatCurrency($eb * $extraBedRate * $stayNights) . ')' ?>
+                </option>
+              <?php endfor; ?>
+            </select>
+          </div>
         </div>
       </div>
     </div>
@@ -475,7 +541,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
           <div style="background:rgba(41, 121, 255, 0.08);border-left:3px solid #2979ff;border-radius:6px;padding:10px 14px;font-size:0.8rem;line-height:1.5;color:#e2e8f0;">
             <strong style="color:#64b5f6;"><i class="fa-solid fa-mobile-screen"></i> Paano magbayad gamit ang GCash?</strong><br>
             1. Buksan ang <strong>GCash App</strong> &rarr; pindutin ang <strong>QR / Scan QR</strong> at itapat sa QR code sa kaliwa.<br>
-            2. Ilagay ang halaga ng booking (<strong>₱<?= number_format($booking['total_amount'] ?? $booking['subtotal'] ?? 0, 2) ?></strong>) at kumpirmahin ang bayad.<br>
+            2. Ilagay ang halaga ng booking (<strong id="gcashGuideAmountText">₱<?= number_format($booking['total_amount'] ?? $booking['subtotal'] ?? 0, 2) ?></strong>) at kumpirmahin ang bayad.<br>
             3. I-screenshot ang resibo at ilagay ang <strong>Reference Number</strong> sa ibaba.
           </div>
         </div>
@@ -493,6 +559,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <form id="paymentProofForm" action="" method="POST" enctype="multipart/form-data" style="margin-top:28px;" onsubmit="return validateProofUploadForm()">
       <?= csrfField() ?>
       <input type="hidden" name="method" id="selectedMethodInput" value="<?= h($initialMethod) ?>">
+      <input type="hidden" name="extra_persons" id="hiddenPayExtraPersons" value="<?= (int)($booking['extra_persons'] ?? 0) ?>">
+      <input type="hidden" name="extra_beds" id="hiddenPayExtraBeds" value="<?= (int)($booking['extra_beds'] ?? 0) ?>">
 
       <div style="border-top:1px solid var(--border);padding-top:22px;margin-bottom:20px;">
         <h4 style="color:#fff;font-size:1.1rem;margin-bottom:4px;"><i class="fa-solid fa-receipt" style="color:var(--gold);"></i> Step 2: Upload Proof of Payment</h4>
@@ -577,7 +645,50 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <script>
 document.addEventListener('DOMContentLoaded', function() {
   switchChannel('<?= $initialMethod ?>');
+  syncPayExtrasChanged(false);
 });
+
+const PAY_BASE_SUBTOTAL = <?= json_encode($baseRoomSub) ?>;
+const PAY_DISCOUNT      = <?= json_encode($bookingDiscount) ?>;
+const PAY_STAY_NIGHTS   = <?= (int)$stayNights ?>;
+const PAY_BASE_GUESTS   = <?= (int)($booking['num_guests'] ?? 1) ?>;
+const PAY_EP_RATE       = <?= json_encode($extraPersonRate) ?>;
+const PAY_EB_RATE       = <?= json_encode($extraBedRate) ?>;
+let prevPayEpVal        = <?= (int)($booking['extra_persons'] ?? 0) ?>;
+
+function syncPayExtrasChanged(fromExtraPersons) {
+  const epSel = document.getElementById('payExtraPersonsSelect');
+  const ebSel = document.getElementById('payExtraBedsSelect');
+  if (!epSel || !ebSel) return;
+
+  const ep = parseInt(epSel.value || '0', 10) || 0;
+  if (fromExtraPersons && prevPayEpVal === 0 && ep > 0 && (parseInt(ebSel.value || '0', 10) || 0) === 0) {
+    ebSel.value = '1';
+  }
+  prevPayEpVal = ep;
+  const eb = parseInt(ebSel.value || '0', 10) || 0;
+
+  document.getElementById('hiddenPayExtraPersons').value = String(ep);
+  document.getElementById('hiddenPayExtraBeds').value = String(eb);
+
+  const epFee = ep * PAY_EP_RATE * PAY_STAY_NIGHTS;
+  const ebFee = eb * PAY_EB_RATE * PAY_STAY_NIGHTS;
+  const total = Math.max(0, PAY_BASE_SUBTOTAL + epFee + ebFee - PAY_DISCOUNT);
+  const fmt = (n) => '₱ ' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  const topTotal = document.getElementById('payTopTotalDisplay');
+  const topBreak = document.getElementById('payTopBreakdownDisplay');
+  const gcashAmt = document.getElementById('gcashGuideAmountText');
+
+  if (topTotal) topTotal.textContent = fmt(total);
+  if (gcashAmt) gcashAmt.textContent = '₱' + Number(total).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (topBreak) {
+    const parts = [`Room: ${fmt(PAY_BASE_SUBTOTAL)} (${PAY_STAY_NIGHTS} night${PAY_STAY_NIGHTS > 1 ? 's' : ''} · ${PAY_BASE_GUESTS} pax)`];
+    if (ep > 0) parts.push(`+${ep} Extra Pax (${fmt(epFee)})`);
+    if (eb > 0) parts.push(`+${eb} Extra Bed (${fmt(ebFee)})`);
+    topBreak.textContent = parts.join(' · ');
+  }
+}
 
 function switchChannel(channel) {
   const mayaTab = document.getElementById('tabMayaBtn');

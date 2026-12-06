@@ -4,16 +4,11 @@ require_once __DIR__ . '/../../backend/core/db.php';
 require_once __DIR__ . '/../../backend/core/session.php';
 require_once __DIR__ . '/../../backend/core/functions.php';
 
-// MAIN WEBSITE GATE: dapat naka-login (register/login) bago makapasok
-if (!isLoggedIn()) {
-    header('Location: ' . SITE_URL . '/auth/welcome.php?redirect=' . urlencode($_SERVER['REQUEST_URI'] ?? '/hotel/index.php'));
-    exit;
-}
-
-// Release PHP session lock for high-concurrency read requests (GET) so concurrent users load instantly
+// Public Website: Visitors can view Home & Rooms freely; account required only when booking
 releaseReadOnlySession();
 
 throttleStaleBookingSweep(24, 15);
+ensureBookingPricingAndExtrasSchema();
 
 // Fetch data for homepage (3 Overnight Hotel Rooms + 3 Dormitory Rooms)
 $rooms = dbRows("
@@ -655,6 +650,11 @@ $hotelTagline = getSetting('hotel_tagline', 'Your Home Away From Home');
       <button type="button" class="btn btn-ghost btn-sm home-room-cat-btn" data-cat="dormitory" onclick="filterHomeRooms('dormitory', this)" style="border:1px solid rgba(96,165,250,0.35);">
         <i class="fa-solid fa-building" style="color:#60a5fa;"></i> Dormitory Rooms (<?= $homeDormCount ?>)
       </button>
+      <div style="margin-left:auto;display:flex;gap:12px;flex-wrap:wrap;align-items:center;font-size:0.78rem;color:var(--text-muted);">
+        <span><i class="fa-solid fa-circle" style="color:#22c55e;font-size:0.55rem;"></i> Green = Available</span>
+        <span><i class="fa-solid fa-circle" style="color:#ef4444;font-size:0.55rem;"></i> Red = Booked by Others</span>
+        <span><i class="fa-solid fa-circle" style="color:#94a3b8;font-size:0.55rem;"></i> Gray = Your Booking</span>
+      </div>
     </div>
 
     <div class="rooms-grid" id="homeRoomsGrid">
@@ -672,8 +672,9 @@ $hotelTagline = getSetting('hotel_tagline', 'Your Home Away From Home');
           $occ = getRoomOccupancyStatus((int)$room['id'], $room['status'], $allBookingsMap[(int)$room['id']] ?? []);
           $isDorm = strcasecmp((string)($room['type_name'] ?? ''), 'Dormitory') === 0;
           $roomCat = $isDorm ? 'dormitory' : 'hotel';
+          $cardStateCls = $occ['card_state_class'] ?? 'room-state-green';
         ?>
-        <div class="room-card reveal" data-room-cat="<?= $roomCat ?>" style="transition-delay:<?= $i * 0.06 ?>s;">
+        <div class="room-card reveal <?= h($cardStateCls) ?>" data-room-cat="<?= $roomCat ?>" style="transition-delay:<?= $i * 0.06 ?>s;">
           <div class="room-card-img">
             <img src="<?= roomThumbUrl($room['thumbnail']) ?>"
                  alt="<?= h($room['name']) ?>"
@@ -705,13 +706,21 @@ $hotelTagline = getSetting('hotel_tagline', 'Your Home Away From Home');
                 · <?= $room['capacity'] ?> Pax
               </span>
             </div>
-            <?php if ($occ['state'] === 'occupied'): ?>
-              <div style="font-size:0.74rem;color:#f87171;background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.25);border-radius:6px;padding:4px 8px;margin-bottom:8px;display:flex;align-items:center;gap:6px;">
-                <i class="fa-solid fa-bed"></i> Occupied until <?= formatDate($occ['current_until']) ?> · Future dates open
+            <?php if ($occ['state'] === 'booked_by_me'): ?>
+              <div class="room-status-banner room-status-banner-gray">
+                <i class="fa-solid fa-user-check"></i> Your Booking (<?= formatDate($occ['next_booking']['check_in'], 'M d') ?> – <?= formatDate($occ['next_booking']['check_out'], 'M d') ?>)
+              </div>
+            <?php elseif ($occ['state'] === 'occupied'): ?>
+              <div class="room-status-banner room-status-banner-red">
+                <i class="fa-solid fa-bed"></i> Booked until <?= formatDate($occ['current_until']) ?> · Future dates open
               </div>
             <?php elseif ($occ['state'] === 'reserved'): ?>
-              <div style="font-size:0.74rem;color:#fbbf24;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.25);border-radius:6px;padding:4px 8px;margin-bottom:8px;display:flex;align-items:center;gap:6px;">
-                <i class="fa-solid fa-calendar-check"></i> Booked <?= formatDate($occ['next_booking']['check_in'], 'M d') ?> – <?= formatDate($occ['next_booking']['check_out'], 'M d') ?> · Other dates open
+              <div class="room-status-banner room-status-banner-red">
+                <i class="fa-solid fa-calendar-xmark"></i> Booked <?= formatDate($occ['next_booking']['check_in'], 'M d') ?> – <?= formatDate($occ['next_booking']['check_out'], 'M d') ?> · Other dates open
+              </div>
+            <?php else: ?>
+              <div class="room-status-banner room-status-banner-green">
+                <i class="fa-solid fa-circle-check"></i> Available for instant booking
               </div>
             <?php endif; ?>
             <div class="room-card-amenities">
@@ -727,9 +736,9 @@ $hotelTagline = getSetting('hotel_tagline', 'Your Home Away From Home');
                 <div class="room-price-main"><?= formatCurrency($room['price_per_night']) ?></div>
                 <div class="room-price-sub"><?= $isDorm ? 'per bed / night' : 'per night (overnight)' ?></div>
               </div>
-              <a href="<?= isLoggedIn() ? 'user/booking.php?room_id='.$room['id'] : 'auth/login.php?redirect='.urlencode('user/booking.php?room_id='.$room['id']) ?>" 
+              <a href="<?= isLoggedIn() ? 'user/booking.php?room_id='.$room['id'] : 'auth/welcome.php?redirect='.urlencode('user/booking.php?room_id='.$room['id']) ?>" 
                  class="btn btn-gold btn-sm" id="bookBtn<?= $room['id'] ?>">
-                Book Now
+                <?= isLoggedIn() ? 'Book Now' : 'Book Now' ?>
               </a>
             </div>
           </div>
@@ -989,7 +998,7 @@ renderCentralNav('home');
   // Write Review Modal & Interactive Star Picker
   function openWriteReviewModal() {
     <?php if (!isLoggedIn()): ?>
-      window.location.href = 'auth/login.php?redirect=' + encodeURIComponent('index.php#reviews-section');
+      window.location.href = 'auth/welcome.php?redirect=' + encodeURIComponent('index.php#reviews-section');
       return;
     <?php else: ?>
       document.getElementById('writeReviewModal').style.display = 'flex';

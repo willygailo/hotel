@@ -96,6 +96,7 @@ if (!function_exists('renderSidebar')) {
                     ['payments.php', 'fa-money-bill-wave', 'Verify Payments', '', $pendingPaymentsCount],
                     ['check-in.php', 'fa-door-open', 'Check-in &amp; Check-out'],
                     ['rooms-status.php', 'fa-bed', 'Room Status'],
+                    ['reports.php', 'fa-file-invoice-dollar', 'Reports &amp; Revenue'],
                 ]],
                 ['label' => 'Account', 'items' => [
                     ['account.php', 'fa-user-lock', 'Account &amp; Password'],

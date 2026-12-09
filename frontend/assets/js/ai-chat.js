@@ -507,21 +507,30 @@
     const isTl = langCode !== 'en';
     text = text.replace(/\bWILLY\s+GAILO\b/g, 'Willy Gailo');
     text = text.replace(/\(\s*@[a-zA-Z0-9_.]+\s*\)/g, '');
-    text = text.replace(/₱\s*([\d,]+)(?:\.00)?\b/g, '$1 pesos');
+    text = text.replace(/₱\s*([\d,]+)\.00\b/g, '$1 pesos');
+    text = text.replace(/₱\s*([\d,]+)\.(\d{2})\b/g, isTl ? '$1 pesos at $2 centavos' : '$1 pesos and $2 cents');
+    text = text.replace(/₱\s*([\d,]+)\b/g, '$1 pesos');
     text = text.replace(/₱/g, 'pesos ');
+    text = text.replace(/\b(\d{1,2}):00\s*(AM|PM)\b/gi, '$1 $2');
+    text = text.replace(/\b(\d+(?:\.\d+)?)\s*%\s*OFF\b/gi, '$1 percent off');
 
     if (isTl) {
       text = text.replace(/\s*\/\s*bed\s*[·/.]\s*night\b/gi, ' bawat kama kada gabi');
       text = text.replace(/\s*\/\s*(?:gabi|night)\b/gi, ' bawat gabi');
+      text = text.replace(/\bcheck-in\s*\/\s*(?:check-)?out\b/gi, 'check-in at check-out');
       text = text.replace(/\b(\d+)\s*pax\b/gi, '$1 katao');
     } else {
       text = text.replace(/\s*\/\s*bed\s*[·/.]\s*night\b/gi, ' per bed per night');
       text = text.replace(/\s*\/\s*(?:night|gabi)\b/gi, ' per night');
+      text = text.replace(/\bcheck-in\s*\/\s*(?:check-)?out\b/gi, 'check-in and check-out');
       text = text.replace(/\b(\d+)\s*pax\b/gi, '$1 guests');
     }
 
     text = text.replace(/\b24\/7\b/g, '24 7');
     text = text.replace(/\bD0([1-9])\b/g, 'D zero $1');
+    text = text.replace(/\bGCash\b/gi, 'G-Cash');
+    text = text.replace(/\bAI\b/g, 'A I');
+    text = text.replace(/\bID\b/g, 'I D');
     text = text.replace(/\bKYC\b/g, 'K Y C');
     text = text.replace(/\bQR\b/g, 'Q R');
     text = text.replace(/\s+/g, ' ').trim();
@@ -572,8 +581,10 @@
 
     if (langCode === 'en') {
       preferred =
-        byName(/Jenny|Aria|Emma|Ava|Guy|Natural/i) &&
-        voices.find((v) => v.lang && /^en-(us|gb|au)/i.test(v.lang) && /Jenny|Aria|Emma|Ava|Natural|Google US English|Microsoft/i.test(v.name || '')) ||
+        voices.find((v) => v.lang && v.lang.toLowerCase() === 'en-ph' && /Rosa|James|Natural|Microsoft/i.test(v.name || '')) ||
+        voices.find((v) => v.lang && v.lang.toLowerCase() === 'en-ph') ||
+        (byName(/Ava|Rosa|Jenny|Aria|Emma|Guy|Natural/i) &&
+        voices.find((v) => v.lang && /^en-(ph|us|gb|au)/i.test(v.lang) && /Ava|Rosa|Jenny|Aria|Emma|Natural|Google US English|Microsoft/i.test(v.name || ''))) ||
         voices.find((v) => v.lang && v.lang.toLowerCase() === 'en-us') ||
         voices.find((v) => v.lang && /^en-(gb|au|ca)/i.test(v.lang)) ||
         voices.find((v) => v.lang && v.lang.toLowerCase().startsWith('en')) ||
@@ -585,6 +596,7 @@
         voices.find((v) => v.lang && /^(fil|tl)/i.test(v.lang)) ||
         byName(/Blessica|Angelo|Filipino|Tagalog/i) ||
         voices.find((v) => v.lang && v.lang.toLowerCase() === 'en-ph') ||
+        byName(/Rosa|James/i) ||
         voices.find((v) => v.lang && v.lang.toLowerCase() === 'en-us') ||
         voices.find((v) => v.lang && v.lang.toLowerCase().startsWith('en')) ||
         voices.find((v) => v.default) ||
@@ -787,7 +799,7 @@
       sourceBtn.dataset.speechLang = resolvedLang;
     }
 
-    // Try crystal-clear Neural Edge TTS first (fil-PH-BlessicaNeural for Tagalog, en-US-JennyNeural for English)
+    // Try crystal-clear Neural Edge TTS first (configurable PH / Multilingual voices)
     if (ttsAudioEl) {
       isSpeaking = true;
       setSpeakButtonState(sourceBtn, 'loading');

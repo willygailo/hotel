@@ -17,6 +17,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_ai_config'])) {
         $aiEnabled = isset($_POST['ai_enabled']) && $_POST['ai_enabled'] === '1' ? '1' : '0';
         $aiModel   = trim($_POST['ai_nvidia_model'] ?? NVIDIA_DEFAULT_MODEL);
         $newKey    = trim($_POST['ai_nvidia_key'] ?? '');
+        $ttsPresets = getAiTtsVoicePresets();
+        $ttsRates   = getAiTtsSpeechRates();
+        $ttsPreset  = trim($_POST['ai_tts_voice_preset'] ?? 'ph_female');
+        $ttsRate    = trim($_POST['ai_tts_rate'] ?? '+0%');
+        if (!isset($ttsPresets[$ttsPreset])) {
+            $ttsPreset = 'ph_female';
+        }
+        if (!isset($ttsRates[$ttsRate])) {
+            $ttsRate = '+0%';
+        }
 
         $upsert = function (string $key, string $val) {
             dbExec(
@@ -27,6 +37,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_ai_config'])) {
         };
 
         $upsert('ai_enabled', $aiEnabled);
+        $upsert('ai_tts_voice_preset', $ttsPreset);
+        $upsert('ai_tts_rate', $ttsRate);
         if ($aiModel !== '') {
             $upsert('ai_nvidia_model', $aiModel);
         }
@@ -43,8 +55,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_ai_config'])) {
         foreach (glob($cacheDir . '/staff_assistant_*.json') ?: [] as $cacheFile) {
             @unlink($cacheFile);
         }
-        auditLog('Updated AI Configuration', 'Admin Module', "AI Enabled: {$aiEnabled}, Model: {$aiModel}");
-        setFlash('success', 'AI Engine settings updated successfully.');
+        auditLog('Updated AI Configuration', 'Admin Module', "AI Enabled: {$aiEnabled}, Model: {$aiModel}, Voice: {$ttsPreset} @ {$ttsRate}");
+        setFlash('success', 'AI Engine & Voice settings updated successfully.');
     }
     header('Location: ai-config.php');
     exit;
@@ -87,11 +99,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['test_ai_connection'])
     exit;
 }
 
-$aiEnabled = getSetting('ai_enabled', '1');
-$aiModel   = getSetting('ai_nvidia_model', NVIDIA_DEFAULT_MODEL);
+$aiEnabled    = getSetting('ai_enabled', '1');
+$aiModel      = getSetting('ai_nvidia_model', NVIDIA_DEFAULT_MODEL);
 if ($aiModel === 'google/diffusiongemma-26b-a4b-it' || $aiModel === '') {
     $aiModel = NVIDIA_DEFAULT_MODEL;
 }
+$ttsConfig    = resolveAiTtsConfig();
+$voicePresets = getAiTtsVoicePresets();
+$speechRates  = getAiTtsSpeechRates();
+$ttsEndpoint  = SITE_URL . '/ai/tts.php';
 $hasEnvKey = trim((string)(getenv('NVIDIA_API_KEY') ?: '')) !== '';
 $hasDbKey  = trim((string)getSetting('ai_nvidia_key', '')) !== '';
 $hasKey    = $hasEnvKey || $hasDbKey;
@@ -338,6 +354,62 @@ $logStats = dbRow("SELECT COUNT(*) AS total, SUM(CASE WHEN flagged = 1 THEN 1 EL
               <?php endif; ?>
             </div>
           </div>
+
+          <div class="ai-config-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 18px; padding-top: 18px; border-top: 1px solid rgba(255, 255, 255, 0.08);">
+            <div class="ai-config-field">
+              <label class="form-label" for="ai_tts_voice_preset_select">
+                <span>Marvi Voice (TTS) Preset</span>
+                <span style="font-weight:400;text-transform:none;letter-spacing:0;font-size:0.74rem;">Tagalog &amp; English</span>
+              </label>
+              <div class="ai-select-wrap">
+                <select id="ai_tts_voice_preset_select" name="ai_tts_voice_preset" class="form-control" onchange="updateVoicePresetNote()">
+                  <?php foreach ($voicePresets as $pKey => $pMeta): ?>
+                    <option value="<?= h($pKey) ?>"
+                            data-desc="<?= h($pMeta['description']) ?>"
+                            data-tl="<?= h($pMeta['tl_primary']) ?>"
+                            data-en="<?= h($pMeta['en_primary']) ?>"
+                            <?= $ttsConfig['preset'] === $pKey ? 'selected' : '' ?>>
+                      <?= h($pMeta['label']) ?>
+                    </option>
+                  <?php endforeach; ?>
+                </select>
+                <i class="fa-solid fa-chevron-down ai-select-chevron"></i>
+              </div>
+              <div class="ai-field-note" id="ai_voice_preset_note">
+                <?= h($voicePresets[$ttsConfig['preset']]['description'] ?? '') ?>
+                <br><span style="color:var(--gold);">TL:</span> <code><?= h($ttsConfig['tl_primary']) ?></code> ·
+                <span style="color:var(--gold);">EN:</span> <code><?= h($ttsConfig['en_primary']) ?></code>
+              </div>
+            </div>
+
+            <div class="ai-config-field">
+              <label class="form-label" for="ai_tts_rate_select">
+                <span>Speech Speed &amp; Live Voice Preview</span>
+                <span id="ai_voice_preview_status" style="font-weight:400;text-transform:none;letter-spacing:0;font-size:0.74rem;color:var(--gold);"></span>
+              </label>
+              <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+                <div class="ai-select-wrap" style="flex:1;min-width:190px;">
+                  <select id="ai_tts_rate_select" name="ai_tts_rate" class="form-control">
+                    <?php foreach ($speechRates as $rVal => $rLabel): ?>
+                      <option value="<?= h($rVal) ?>" <?= $ttsConfig['rate'] === $rVal ? 'selected' : '' ?>>
+                        <?= h($rLabel) ?>
+                      </option>
+                    <?php endforeach; ?>
+                  </select>
+                  <i class="fa-solid fa-chevron-down ai-select-chevron"></i>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" onclick="previewAdminVoice('tl')" style="height:46px;">
+                  <i class="fa-solid fa-volume-high"></i> Preview Tagalog
+                </button>
+                <button type="button" class="btn btn-ghost btn-sm" onclick="previewAdminVoice('en')" style="height:46px;">
+                  <i class="fa-solid fa-volume-high"></i> Preview English
+                </button>
+              </div>
+              <div class="ai-field-note">
+                Tip: If Tagalog sounds fast, try <strong>-5%</strong>. Both voices run via free Edge Neural TTS.
+              </div>
+            </div>
+          </div>
         </form>
 
         <div class="ai-action-bar">
@@ -460,6 +532,76 @@ function setNvidiaModelPreset(modelId) {
   if (input) {
     input.value = modelId;
     input.focus();
+  }
+}
+function updateVoicePresetNote() {
+  const sel = document.getElementById('ai_tts_voice_preset_select');
+  const note = document.getElementById('ai_voice_preset_note');
+  if (!sel || !note) return;
+  const opt = sel.options[sel.selectedIndex];
+  if (!opt) return;
+  const desc = opt.getAttribute('data-desc') || '';
+  const tl = opt.getAttribute('data-tl') || '';
+  const en = opt.getAttribute('data-en') || '';
+  note.innerHTML = '';
+  note.appendChild(document.createTextNode(desc));
+  note.appendChild(document.createElement('br'));
+  const tlSpan = document.createElement('span');
+  tlSpan.style.color = 'var(--gold)';
+  tlSpan.textContent = 'TL: ';
+  const tlCode = document.createElement('code');
+  tlCode.textContent = tl;
+  const enSpan = document.createElement('span');
+  enSpan.style.color = 'var(--gold)';
+  enSpan.textContent = ' · EN: ';
+  const enCode = document.createElement('code');
+  enCode.textContent = en;
+  note.append(tlSpan, tlCode, enSpan, enCode);
+}
+let adminPreviewAudio = null;
+let adminPreviewBlobUrl = null;
+async function previewAdminVoice(lang) {
+  const sel = document.getElementById('ai_tts_voice_preset_select');
+  const rateSel = document.getElementById('ai_tts_rate_select');
+  const statusEl = document.getElementById('ai_voice_preview_status');
+  const preset = sel ? sel.value : 'ph_female';
+  const rate = rateSel ? rateSel.value : '+0%';
+  const sampleText = lang === 'en'
+    ? 'Hello! I am Marvi, your Marvelous Hotel AI concierge. Our Standard Room is 800 pesos per night, and check-in starts at 2:00 PM.'
+    : 'Kumusta po! Ako si Marvi, ang AI concierge ng Marvelous Hotel. Ang Standard Room ay 800 pesos bawat gabi, at pwede magbayad gamit ang GCash o Maya.';
+
+  if (adminPreviewAudio) {
+    try { adminPreviewAudio.pause(); } catch (e) {}
+  }
+  if (adminPreviewBlobUrl) {
+    try { URL.revokeObjectURL(adminPreviewBlobUrl); } catch (e) {}
+    adminPreviewBlobUrl = null;
+  }
+  if (statusEl) statusEl.textContent = 'Synthesizing...';
+
+  try {
+    const res = await fetch(<?= json_encode($ttsEndpoint) ?>, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: sampleText, lang, preset, rate })
+    });
+    const ctype = (res.headers.get('content-type') || '').toLowerCase();
+    if (!res.ok || !ctype.includes('audio/')) {
+      if (statusEl) statusEl.textContent = 'Neural TTS unavailable (HTTP ' + res.status + ')';
+      return;
+    }
+    const voiceUsed = res.headers.get('x-tts-voice') || '';
+    const blob = await res.blob();
+    adminPreviewBlobUrl = URL.createObjectURL(blob);
+    adminPreviewAudio = new Audio(adminPreviewBlobUrl);
+    adminPreviewAudio.onended = () => {
+      if (statusEl) statusEl.textContent = voiceUsed ? ('Played: ' + voiceUsed) : 'Done';
+    };
+    if (statusEl) statusEl.textContent = voiceUsed ? ('Playing: ' + voiceUsed) : 'Playing...';
+    await adminPreviewAudio.play();
+  } catch (err) {
+    if (statusEl) statusEl.textContent = 'Preview failed';
   }
 }
 </script>

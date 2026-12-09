@@ -1,10 +1,10 @@
 <?php
 // ============================================================
 // MARVELOUS HOTEL — Neural Text-to-Speech Endpoint (Tagalog & English)
-// backend/ai/tts.php (rewritten from /ai/tts.php)
-// Synthesizes crisp native Filipino (fil-PH-BlessicaNeural) for Tagalog/Taglish
-// and distinct English (en-US-JennyNeural) for English, with automatic
-// language detection and disk MP3 caching.
+// backend/ai/tts.php
+// Synthesizes clear Filipino (fil-PH-BlessicaNeural / AngeloNeural) for Tagalog/Taglish
+// and matching Philippine English (en-PH-RosaNeural / JamesNeural) or Multilingual
+// voices, with automatic language detection and disk MP3 caching.
 // ============================================================
 
 require_once __DIR__ . '/../core/config.php';
@@ -34,6 +34,8 @@ if ($method === 'POST') {
 
 $rawText = trim((string)($input['text'] ?? ''));
 $reqLang = strtolower(trim((string)($input['lang'] ?? 'auto')));
+$reqPreset = isset($input['preset']) ? trim((string)$input['preset']) : null;
+$reqRate   = isset($input['rate']) ? trim((string)$input['rate']) : null;
 
 if ($rawText === '') {
     http_response_code(400);
@@ -83,23 +85,23 @@ if (mb_strlen($speechScript, 'UTF-8') > 1600) {
     $speechScript = mb_substr($speechScript, 0, 1600, 'UTF-8');
 }
 
-// Distinct neural voices: native Filipino for Tagalog/Taglish vs US English for English
+// Configurable neural voice preset (default: fil-PH-BlessicaNeural + en-PH-RosaNeural)
+$ttsConfig = resolveAiTtsConfig($reqPreset, $reqRate);
 if ($resolvedLang === 'en') {
-    $primaryVoice  = 'en-US-JennyNeural';
-    $fallbackVoice = 'en-US-AriaNeural';
-    $speechRate    = '+0%';
+    $primaryVoice  = $ttsConfig['en_primary'];
+    $fallbackVoice = $ttsConfig['en_fallback'];
 } else {
-    $primaryVoice  = 'fil-PH-BlessicaNeural';
-    $fallbackVoice = 'fil-PH-AngeloNeural';
-    $speechRate    = '+0%';
+    $primaryVoice  = $ttsConfig['tl_primary'];
+    $fallbackVoice = $ttsConfig['tl_fallback'];
 }
+$speechRate = $ttsConfig['rate'];
 
 $cacheDir = SITE_ROOT . '/storage/cache/tts';
 if (!is_dir($cacheDir)) {
     @mkdir($cacheDir, 0777, true);
 }
 
-$cacheKey = hash('sha256', "v2|{$primaryVoice}|{$speechRate}|{$speechScript}");
+$cacheKey = hash('sha256', "v3|{$ttsConfig['preset']}|{$primaryVoice}|{$speechRate}|{$speechScript}");
 $cacheFile = $cacheDir . '/' . $cacheKey . '.mp3';
 
 function streamMp3File(string $filePath, string $engine, string $lang, string $voice): void {
@@ -125,9 +127,16 @@ if (is_file($cacheFile) && is_readable($cacheFile) && (@filesize($cacheFile) ?: 
     streamMp3File($cacheFile, 'edge-tts-cache', $resolvedLang, $primaryVoice);
 }
 
-// Locate Python 3 binary cleanly
+// Locate Python 3 binary cleanly (prefer project-accessible virtualenv so Apache 'nobody' can import edge_tts)
 $pythonBin = '';
-foreach (['/usr/bin/python3', '/usr/local/bin/python3', 'python3'] as $cand) {
+$pythonCandidates = [
+    SITE_ROOT . '/.venv/bin/python3',
+    '/opt/tts-venv/bin/python3',
+    '/usr/bin/python3',
+    '/usr/local/bin/python3',
+    'python3',
+];
+foreach ($pythonCandidates as $cand) {
     if ($cand === 'python3' || is_executable($cand)) {
         $pythonBin = $cand;
         break;

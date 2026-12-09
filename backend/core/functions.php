@@ -1559,17 +1559,30 @@ function formatAiSpeechScript(string $text, string $lang = 'tl'): string {
     $s = preg_replace('/\(\s*@[a-zA-Z0-9_.]+\s*\)/u', '', $s);
     $s = preg_replace('/@([a-zA-Z0-9_.]+)/u', 'at $1', $s);
 
-    // Currency & rate units (e.g., "₱350/bed·night", "₱1,500.00 / night", "₱800/gabi")
-    $s = preg_replace('/₱\s*([\d,]+)(?:\.00)?\b/u', '$1 pesos', $s);
+    // Currency & rate units (e.g., "₱350/bed·night", "₱1,500.00 / night", "₱1,250.50")
+    $s = preg_replace('/₱\s*([\d,]+)\.00\b/u', '$1 pesos', $s);
+    if ($isTl) {
+        $s = preg_replace('/₱\s*([\d,]+)\.(\d{2})\b/u', '$1 pesos at $2 centavos', $s);
+    } else {
+        $s = preg_replace('/₱\s*([\d,]+)\.(\d{2})\b/u', '$1 pesos and $2 cents', $s);
+    }
+    $s = preg_replace('/₱\s*([\d,]+)\b/u', '$1 pesos', $s);
     $s = str_replace('₱', 'pesos ', $s);
+
+    // Clear pronunciation of times, percentages, and promo codes
+    $s = preg_replace('/\b(\d{1,2}):00\s*(AM|PM)\b/iu', '$1 $2', $s);
+    $s = preg_replace('/\b(\d+(?:\.\d+)?)\s*%\s*OFF\b/iu', '$1 percent off', $s);
+    $s = preg_replace('/\bWELCOME10\b/u', 'Welcome 10', $s);
+    $s = preg_replace('/\bLONGSTAY20\b/u', 'Longstay 20', $s);
+    $s = preg_replace('/\bSUMMER500\b/u', 'Summer 500', $s);
 
     if ($isTl) {
         $s = preg_replace('/\s*\/\s*bed\s*[·\/.]\s*night\b/iu', ' bawat kama kada gabi', $s);
         $s = preg_replace('/\s*\/\s*(?:gabi|night)\b/iu', ' bawat gabi', $s);
         $s = preg_replace('/\b(\d+)\s*\+\s*nights?\b/iu', '$1 o higit pang gabi', $s);
         $s = preg_replace('/\bcheck-in\s*\/\s*(?:check-)?out\b/iu', 'check-in at check-out', $s);
-        $s = preg_replace('/\bgcash\s*\/\s*maya\b/iu', 'GCash o Maya', $s);
-        $s = preg_replace('/\bmaya\s*\/\s*gcash\b/iu', 'Maya o GCash', $s);
+        $s = preg_replace('/\bgcash\s*\/\s*maya\b/iu', 'G-Cash o Maya', $s);
+        $s = preg_replace('/\bmaya\s*\/\s*gcash\b/iu', 'Maya o G-Cash', $s);
         $s = preg_replace('/\bmaya\s*\/\s*instapay\b/iu', 'Maya o InstaPay', $s);
         $s = preg_replace('/\bfrontdesk\s*\/\s*admin\b/iu', 'Frontdesk o Admin', $s);
         $s = preg_replace('/\bjpg\s*\/\s*png\s*\/\s*webp\s*\/\s*pdf\b/iu', 'J P G, P N G, Web P, o P D F', $s);
@@ -1580,8 +1593,8 @@ function formatAiSpeechScript(string $text, string $lang = 'tl'): string {
         $s = preg_replace('/\s*\/\s*(?:night|gabi)\b/iu', ' per night', $s);
         $s = preg_replace('/\b(\d+)\s*\+\s*nights?\b/iu', '$1 or more nights', $s);
         $s = preg_replace('/\bcheck-in\s*\/\s*(?:check-)?out\b/iu', 'check-in and check-out', $s);
-        $s = preg_replace('/\bgcash\s*\/\s*maya\b/iu', 'GCash or Maya', $s);
-        $s = preg_replace('/\bmaya\s*\/\s*gcash\b/iu', 'Maya or GCash', $s);
+        $s = preg_replace('/\bgcash\s*\/\s*maya\b/iu', 'G-Cash or Maya', $s);
+        $s = preg_replace('/\bmaya\s*\/\s*gcash\b/iu', 'Maya or G-Cash', $s);
         $s = preg_replace('/\bmaya\s*\/\s*instapay\b/iu', 'Maya or InstaPay', $s);
         $s = preg_replace('/\bfrontdesk\s*\/\s*admin\b/iu', 'Frontdesk or Admin', $s);
         $s = preg_replace('/\bjpg\s*\/\s*png\s*\/\s*webp\s*\/\s*pdf\b/iu', 'J P G, P N G, Web P, or P D F', $s);
@@ -1595,6 +1608,12 @@ function formatAiSpeechScript(string $text, string $lang = 'tl'): string {
     $s = preg_replace('/\bRoom\s*#\s*([A-Za-z0-9]+)\b/iu', 'Room $1', $s);
     $s = preg_replace('/#([A-Z]{2,4}-[A-Z0-9-]+)/u', '$1', $s);
     $s = preg_replace('/\bD0([1-9])\b/u', 'D zero $1', $s);
+    $s = preg_replace('/\bGCash\b/iu', 'G-Cash', $s);
+    $s = preg_replace('/\bAI\b/u', 'A I', $s);
+    $s = preg_replace('/\bIDs\b/u', 'I Ds', $s);
+    $s = preg_replace('/\bID\b/u', 'I D', $s);
+    $s = preg_replace('/\bOTP\b/u', 'O T P', $s);
+    $s = preg_replace('/\bSMS\b/u', 'S M S', $s);
     $s = preg_replace('/\bKYC\b/u', 'K Y C', $s);
     $s = preg_replace('/\bQR\b/u', 'Q R', $s);
     $s = preg_replace('/\bCCTV\b/u', 'C C T V', $s);
@@ -1609,6 +1628,119 @@ function formatAiSpeechScript(string $text, string $lang = 'tl'): string {
 
     $s = preg_replace('/\s+/', ' ', (string)$s);
     return trim((string)$s);
+}
+
+/**
+ * Return the catalog of available neural TTS voice presets for Marvi AI.
+ */
+function getAiTtsVoicePresets(): array {
+    return [
+        'ph_female' => [
+            'label'       => 'PH Bilingual — Female (Blessica + Rosa) [Recommended]',
+            'description' => 'Native Filipino Tagalog (Blessica) paired with Philippine English (Rosa) for a consistent Filipino concierge tone.',
+            'tl_primary'  => 'fil-PH-BlessicaNeural',
+            'tl_fallback' => 'fil-PH-AngeloNeural',
+            'en_primary'  => 'en-PH-RosaNeural',
+            'en_fallback' => 'en-US-AvaMultilingualNeural',
+        ],
+        'ph_male' => [
+            'label'       => 'PH Bilingual — Male (Angelo + James)',
+            'description' => 'Native Filipino Tagalog (Angelo) paired with Philippine English (James) male voice.',
+            'tl_primary'  => 'fil-PH-AngeloNeural',
+            'tl_fallback' => 'fil-PH-BlessicaNeural',
+            'en_primary'  => 'en-PH-JamesNeural',
+            'en_fallback' => 'en-US-AndrewMultilingualNeural',
+        ],
+        'multilingual_ava' => [
+            'label'       => 'Multilingual Smooth — Female (Ava Multilingual)',
+            'description' => 'Single expressive neural voice for both English and Taglish (very smooth English, light global accent on pure Tagalog).',
+            'tl_primary'  => 'en-US-AvaMultilingualNeural',
+            'tl_fallback' => 'fil-PH-BlessicaNeural',
+            'en_primary'  => 'en-US-AvaMultilingualNeural',
+            'en_fallback' => 'en-PH-RosaNeural',
+        ],
+        'multilingual_andrew' => [
+            'label'       => 'Multilingual Smooth — Male (Andrew Multilingual)',
+            'description' => 'Single warm male multilingual voice for both English and Taglish.',
+            'tl_primary'  => 'en-US-AndrewMultilingualNeural',
+            'tl_fallback' => 'fil-PH-AngeloNeural',
+            'en_primary'  => 'en-US-AndrewMultilingualNeural',
+            'en_fallback' => 'en-PH-JamesNeural',
+        ],
+        'classic_jenny' => [
+            'label'       => 'Classic Split — Blessica (TL) + Jenny (US EN)',
+            'description' => 'Native Filipino Tagalog (Blessica) with US English (Jenny).',
+            'tl_primary'  => 'fil-PH-BlessicaNeural',
+            'tl_fallback' => 'fil-PH-AngeloNeural',
+            'en_primary'  => 'en-US-JennyNeural',
+            'en_fallback' => 'en-US-AriaNeural',
+        ],
+    ];
+}
+
+/**
+ * Return allowlisted Edge Neural TTS speech rate options.
+ */
+function getAiTtsSpeechRates(): array {
+    return [
+        '-10%' => '-10% (Slower / Extra Clear)',
+        '-5%'  => '-5% (Slightly Slower)',
+        '+0%'  => '+0% (Natural Default)',
+        '+5%'  => '+5% (Slightly Faster)',
+        '+10%' => '+10% (Faster)',
+    ];
+}
+
+/**
+ * Resolve active TTS voice preset and speech rate from settings or valid overrides.
+ */
+function resolveAiTtsConfig(?string $presetOverride = null, ?string $rateOverride = null): array {
+    $presets = getAiTtsVoicePresets();
+    $rates   = getAiTtsSpeechRates();
+
+    $preset = 'ph_female';
+    $rate   = '+0%';
+
+    if (function_exists('getSetting')) {
+        try {
+            $savedPreset = trim((string)getSetting('ai_tts_voice_preset', 'ph_female'));
+            if (isset($presets[$savedPreset])) {
+                $preset = $savedPreset;
+            }
+            $savedRate = trim((string)getSetting('ai_tts_rate', '+0%'));
+            if (isset($rates[$savedRate])) {
+                $rate = $savedRate;
+            }
+        } catch (\Throwable $e) {
+            // Keep defaults when DB/settings are unavailable
+        }
+    }
+
+    if ($presetOverride !== null) {
+        $candPreset = trim($presetOverride);
+        if (isset($presets[$candPreset])) {
+            $preset = $candPreset;
+        }
+    }
+
+    if ($rateOverride !== null) {
+        $candRate = trim($rateOverride);
+        if (isset($rates[$candRate])) {
+            $rate = $candRate;
+        }
+    }
+
+    $cfg = $presets[$preset];
+
+    return [
+        'preset'      => $preset,
+        'label'       => $cfg['label'],
+        'rate'        => $rate,
+        'tl_primary'  => $cfg['tl_primary'],
+        'tl_fallback' => $cfg['tl_fallback'],
+        'en_primary'  => $cfg['en_primary'],
+        'en_fallback' => $cfg['en_fallback'],
+    ];
 }
 
 /**

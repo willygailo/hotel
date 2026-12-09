@@ -1,14 +1,19 @@
 FROM php:8.2-apache
 
-# Install system dependencies and PHP extensions
+# Install system dependencies, PHP extensions, and Edge Neural TTS runtime
 RUN apt-get update && apt-get install -y \
     libpng-dev \
     libjpeg-dev \
     libfreetype6-dev \
     libzip-dev \
     unzip \
+    python3 \
+    python3-venv \
     && docker-php-ext-configure gd --with-freetype --with-jpeg \
     && docker-php-ext-install -j$(nproc) gd pdo pdo_mysql mysqli zip \
+    && python3 -m venv /opt/tts-venv \
+    && /opt/tts-venv/bin/pip install --no-cache-dir edge-tts \
+    && chmod -R a+rX /opt/tts-venv \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Enable Apache modules required for .htaccess, compression, and routing

@@ -12,10 +12,14 @@ import sys
 
 
 def ensure_user_site_packages() -> None:
-    """Allow Apache/XAMPP service users (nobody/www-data) to import local edge_tts."""
-    candidates = [
+    """Allow Apache/XAMPP service users (nobody/www-data) to import project or user edge_tts."""
+    project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    candidates = glob.glob(os.path.join(project_root, ".venv", "lib", "python3.*", "site-packages"))
+    candidates.extend(glob.glob("/opt/tts-venv/lib/python3.*/site-packages"))
+    candidates.extend([
+        "/usr/local/lib/python3.14/dist-packages",
         "/home/willygailo/.local/lib/python3.14/site-packages",
-    ]
+    ])
     candidates.extend(glob.glob("/home/*/.local/lib/python3.*/site-packages"))
     for path in candidates:
         if os.path.isdir(path) and path not in sys.path:

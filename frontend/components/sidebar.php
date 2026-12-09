@@ -180,8 +180,12 @@ if (!function_exists('renderSidebar')) {
       </a>
     </nav>
 
-    <?php if ($me): ?>
     <div class="sidebar-footer">
+      <button type="button" class="mh-theme-toggle" data-theme-toggle onclick="toggleMhTheme()" title="Switch Light / Dark Theme" aria-label="Switch Light or Dark Theme">
+        <i class="fa-solid fa-moon" data-theme-icon></i>
+        <span class="mh-theme-toggle-label" data-theme-label>Dark Mode</span>
+      </button>
+      <?php if ($me): ?>
       <div class="sidebar-user" title="<?= h($me['name']) ?>">
         <img src="<?= h(getUserAvatarUrl($me['avatar'] ?? null)) ?>" decoding="async" style="object-fit:cover;border-radius:50%;" onerror="this.src='<?= h(assetUrl('images/avatars/default-avatar.png')) ?>'; this.onerror=null;">
         <div class="sidebar-user-meta" style="overflow:hidden;">
@@ -189,8 +193,8 @@ if (!function_exists('renderSidebar')) {
           <div class="sidebar-user-role" <?= $footStyle ?>><?= h($footSub !== '' ? $footSub : $footRole) ?></div>
         </div>
       </div>
+      <?php endif; ?>
     </div>
-    <?php endif; ?>
   </aside>
 
   <?php if ($role === 'admin' && !empty($latestReset)): ?>

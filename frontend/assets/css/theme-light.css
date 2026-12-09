@@ -1,0 +1,487 @@
+/* ============================================================
+   MARVELOUS HOTEL — Warm Ivory Luxury Light Theme
+   assets/css/theme-light.css
+   Default light theme: Warm Ivory (#F7F5F0) workspace, Crisp White
+   (#FFFFFF) cards, Rich Gold (#9A7A2E / #B48A28) accents, and
+   Deep Navy (#16213E) Sidebar for balanced luxury contrast.
+   ============================================================ */
+
+html[data-theme="light"] {
+  --navy:          #F7F5F0;
+  --navy-dark:     #ECE7DC;
+  --navy-card:     #FFFFFF;
+  --navy-light:    #F1EDE4;
+  --navy-hover:    #E8E2D4;
+  --navy-mid:      #F5F1E8;
+  --gold:          #B08826;
+  --gold-light:    #C9A84C;
+  --gold-dark:     #8B6914;
+  --text-main:     #1E293B;
+  --text-muted:    #5B677D;
+  --white:         #0F172A;
+  --border:        rgba(154, 122, 46, 0.24);
+  --border-subtle: rgba(15, 23, 42, 0.10);
+  --glass-bg:      rgba(255, 255, 255, 0.92);
+  --glass-border:  rgba(154, 122, 46, 0.26);
+  --shadow-sm:     0 2px 10px rgba(15, 23, 42, 0.05);
+  --shadow-md:     0 8px 24px rgba(15, 23, 42, 0.08);
+  --shadow-card:   0 10px 28px rgba(15, 23, 42, 0.07);
+  --shadow-gold:   0 8px 24px rgba(176, 136, 38, 0.22);
+  color-scheme: light;
+}
+
+/* Scrollbar polish in Light Mode */
+html[data-theme="light"] * {
+  scrollbar-color: #C9A84C #ECE7DC;
+}
+html[data-theme="light"] *::-webkit-scrollbar-track {
+  background: #ECE7DC;
+}
+
+/* Main workspace & layout backgrounds */
+html[data-theme="light"] body,
+html[data-theme="light"] .dashboard-layout,
+html[data-theme="light"] .user-layout,
+html[data-theme="light"] .admin-layout,
+html[data-theme="light"] .staff-layout {
+  background-color: #F7F5F0 !important;
+  background-image:
+    radial-gradient(ellipse 75% 45% at 85% 0%, rgba(201, 168, 76, 0.08) 0%, transparent 65%),
+    radial-gradient(ellipse 55% 40% at 10% 100%, rgba(78, 154, 241, 0.05) 0%, transparent 60%);
+  color: #1E293B;
+}
+
+/* Keep Deep Navy Sidebar for Luxury Contrast across User / Staff / Admin */
+html[data-theme="light"] .sidebar,
+html[data-theme="light"] .user-sidebar,
+html[data-theme="light"] .admin-sidebar,
+html[data-theme="light"] .staff-sidebar {
+  background: linear-gradient(180deg, #16213E 0%, #0F172A 100%) !important;
+  border-right: 1px solid rgba(201, 168, 76, 0.25);
+  box-shadow: 4px 0 24px rgba(15, 23, 42, 0.12);
+}
+html[data-theme="light"] .sidebar .nav-logo-title,
+html[data-theme="light"] .sidebar .sidebar-user-name,
+html[data-theme="light"] .sidebar .sidebar-link:hover,
+html[data-theme="light"] .sidebar .user-nav-link:hover,
+html[data-theme="light"] .sidebar .admin-nav-link:hover,
+html[data-theme="light"] .sidebar .staff-nav-link:hover {
+  color: #FFFFFF !important;
+}
+html[data-theme="light"] .sidebar .nav-logo-sub,
+html[data-theme="light"] .sidebar .sidebar-link.active,
+html[data-theme="light"] .sidebar .user-nav-link.active,
+html[data-theme="light"] .sidebar .admin-nav-link.active {
+  color: #E2C775 !important;
+}
+html[data-theme="light"] .sidebar .sidebar-nav-label,
+html[data-theme="light"] .sidebar .sidebar-link,
+html[data-theme="light"] .sidebar .sidebar-user-role,
+html[data-theme="light"] .sidebar .sidebar-restricted-note {
+  color: #94A3B8;
+}
+html[data-theme="light"] .sidebar .sidebar-header,
+html[data-theme="light"] .sidebar .sidebar-footer {
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+/* Topbar (Frosted Warm White) */
+html[data-theme="light"] .topbar,
+html[data-theme="light"] .user-topbar,
+html[data-theme="light"] .admin-topbar,
+html[data-theme="light"] .staff-topbar {
+  background: rgba(255, 255, 255, 0.92) !important;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid rgba(15, 23, 42, 0.08) !important;
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.04);
+}
+html[data-theme="light"] .topbar-title,
+html[data-theme="light"] .page-header-title,
+html[data-theme="light"] .card-title,
+html[data-theme="light"] .stat-value,
+html[data-theme="light"] .modal-title,
+html[data-theme="light"] .room-card-name,
+html[data-theme="light"] .room-card-title,
+html[data-theme="light"] .section-title,
+html[data-theme="light"] .feature-title,
+html[data-theme="light"] .testimonial-name,
+html[data-theme="light"] .ai-banner-title,
+html[data-theme="light"] .auth-title {
+  color: #0F172A !important;
+}
+html[data-theme="light"] .user-mobile-toggle,
+html[data-theme="light"] .sidebar-collapse-btn {
+  color: #1E293B !important;
+  background: rgba(15, 23, 42, 0.05) !important;
+  border: 1px solid rgba(15, 23, 42, 0.12) !important;
+}
+html[data-theme="light"] .topbar-notif {
+  color: #334155 !important;
+  background: rgba(15, 23, 42, 0.05);
+  border: 1px solid rgba(15, 23, 42, 0.10);
+}
+
+/* Cards, Stat Cards, Modals & Glass Cards */
+html[data-theme="light"] .card,
+html[data-theme="light"] .stat-card,
+html[data-theme="light"] .room-card,
+html[data-theme="light"] .testimonial-card,
+html[data-theme="light"] .booking-room-card,
+html[data-theme="light"] .modal,
+html[data-theme="light"] .auth-card,
+html[data-theme="light"] .profile-card {
+  background: #FFFFFF !important;
+  border-color: rgba(15, 23, 42, 0.09) !important;
+  box-shadow: 0 6px 22px rgba(15, 23, 42, 0.06) !important;
+  color: #1E293B;
+}
+html[data-theme="light"] .glass-card {
+  background: rgba(255, 255, 255, 0.92) !important;
+  border-color: rgba(154, 122, 46, 0.24) !important;
+  box-shadow: 0 8px 26px rgba(15, 23, 42, 0.06) !important;
+  color: #1E293B;
+}
+html[data-theme="light"] .empty-state {
+  background: #FFFFFF !important;
+  border-color: rgba(15, 23, 42, 0.1) !important;
+}
+
+/* Forms & Inputs */
+html[data-theme="light"] .form-control {
+  background: #FFFFFF !important;
+  border: 1px solid rgba(15, 23, 42, 0.16) !important;
+  color: #0F172A !important;
+}
+html[data-theme="light"] .form-control::placeholder {
+  color: #94A3B8;
+}
+html[data-theme="light"] .form-control:focus {
+  border-color: #B08826 !important;
+  background: #FFFDF8 !important;
+  box-shadow: 0 0 0 3px rgba(176, 136, 38, 0.16) !important;
+}
+html[data-theme="light"] select.form-control option {
+  background-color: #FFFFFF;
+  color: #0F172A;
+}
+
+/* Buttons */
+html[data-theme="light"] .btn-gold {
+  background: linear-gradient(135deg, #C9A84C, #9A7A2E);
+  color: #FFFFFF !important;
+  box-shadow: 0 4px 14px rgba(154, 122, 46, 0.28);
+}
+html[data-theme="light"] .btn-gold:hover {
+  background: linear-gradient(135deg, #D4B55E, #B08826);
+  color: #FFFFFF !important;
+}
+html[data-theme="light"] .btn-ghost {
+  background: #FFFFFF !important;
+  border: 1px solid rgba(15, 23, 42, 0.14) !important;
+  color: #1E293B !important;
+}
+html[data-theme="light"] .btn-ghost:hover {
+  background: #F1EDE4 !important;
+  border-color: rgba(154, 122, 46, 0.45) !important;
+  color: #0F172A !important;
+}
+
+/* Tables */
+html[data-theme="light"] .table th {
+  background: #F4F1EA !important;
+  color: #475569 !important;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.10) !important;
+}
+html[data-theme="light"] .table td {
+  color: #1E293B;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.07);
+}
+html[data-theme="light"] .table tr:hover td {
+  background: rgba(201, 168, 76, 0.06) !important;
+}
+
+/* Accessible Badge & Flash Contrast on Light Surfaces */
+html[data-theme="light"] .badge-gold {
+  background: rgba(176, 136, 38, 0.14);
+  color: #8B6914;
+  border-color: rgba(176, 136, 38, 0.35);
+}
+html[data-theme="light"] .badge-confirmed,
+html[data-theme="light"] .badge-available,
+html[data-theme="light"] .flash-success {
+  color: #15803D;
+  background: rgba(34, 197, 94, 0.12);
+  border-color: rgba(34, 197, 94, 0.30);
+}
+html[data-theme="light"] .badge-pending,
+html[data-theme="light"] .badge-warning,
+html[data-theme="light"] .flash-warning {
+  color: #B45309;
+  background: rgba(245, 158, 11, 0.13);
+  border-color: rgba(245, 158, 11, 0.32);
+}
+html[data-theme="light"] .badge-rejected,
+html[data-theme="light"] .flash-error {
+  color: #BE123C;
+  background: rgba(225, 29, 72, 0.11);
+  border-color: rgba(225, 29, 72, 0.28);
+}
+html[data-theme="light"] .badge-occupied {
+  color: #1D4ED8;
+  background: rgba(59, 130, 246, 0.12);
+  border-color: rgba(59, 130, 246, 0.28);
+}
+html[data-theme="light"] .room-card-img .badge {
+  background: rgba(15, 23, 42, 0.85) !important;
+  color: #FDE68A !important;
+  border-color: rgba(201, 168, 76, 0.45) !important;
+}
+html[data-theme="light"] .room-card-img .badge-rejected {
+  background: rgba(190, 18, 60, 0.92) !important;
+  color: #FFFFFF !important;
+}
+html[data-theme="light"] .room-card-img .badge-occupied {
+  background: rgba(30, 64, 175, 0.9) !important;
+  color: #FFFFFF !important;
+}
+html[data-theme="light"] .room-amenity-tag {
+  background: #F4F1EA !important;
+  color: #334155 !important;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+/* Public Site: Preserve Hero Contrast Over Photo, Lighten Rest of Page */
+html[data-theme="light"] .navbar:not(.scrolled) .nav-logo-title,
+html[data-theme="light"] .navbar:not(.scrolled) .nav-link {
+  color: #FFFFFF;
+}
+html[data-theme="light"] .navbar.scrolled {
+  background: rgba(250, 248, 244, 0.95) !important;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.08);
+}
+html[data-theme="light"] .navbar.scrolled .nav-logo-title,
+html[data-theme="light"] .navbar.scrolled .nav-link {
+  color: #1E293B !important;
+}
+html[data-theme="light"] .navbar.scrolled .nav-link:hover,
+html[data-theme="light"] .navbar.scrolled .nav-link.active {
+  color: #9A7A2E !important;
+}
+html[data-theme="light"] .navbar.scrolled .nav-hamburger,
+html[data-theme="light"] .navbar.scrolled .nav-menu-btn {
+  background: rgba(15, 23, 42, 0.06);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #1E293B;
+}
+html[data-theme="light"] .hero .hero-title,
+html[data-theme="light"] .hero .hero-stat-value {
+  color: #FFFFFF !important;
+}
+html[data-theme="light"] .hero .hero-desc,
+html[data-theme="light"] .hero .hero-stat-label {
+  color: rgba(241, 245, 249, 0.88) !important;
+}
+html[data-theme="light"] .cta-section {
+  background: linear-gradient(135deg, #FFFFFF, #F3EEE2) !important;
+  border-color: rgba(176, 136, 38, 0.28);
+}
+html[data-theme="light"] .footer {
+  background: #16213E !important;
+  color: #CBD5E1;
+}
+html[data-theme="light"] .footer h4,
+html[data-theme="light"] .footer .nav-logo-title {
+  color: #FFFFFF !important;
+}
+
+/* Auth Pages (Warm Champagne Ivory Card Background) */
+html[data-theme="light"] .auth-wrapper {
+  background:
+    radial-gradient(ellipse at 80% 15%, rgba(201, 168, 76, 0.18) 0%, transparent 58%),
+    radial-gradient(ellipse at 15% 85%, rgba(78, 154, 241, 0.10) 0%, transparent 55%),
+    #F7F5F0 !important;
+}
+
+/* AI Chatbot Widget Light Surface */
+html[data-theme="light"] .ai-chat-box {
+  background: rgba(255, 255, 255, 0.98) !important;
+  border-color: rgba(176, 136, 38, 0.35);
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.16), 0 0 24px rgba(176, 136, 38, 0.14);
+}
+html[data-theme="light"] .ai-chat-header {
+  background: linear-gradient(135deg, #16213E, #1E293B) !important;
+}
+html[data-theme="light"] .ai-chat-messages {
+  background: #F9F7F2;
+}
+html[data-theme="light"] .ai-msg.bot .ai-msg-bubble {
+  background: #FFFFFF !important;
+  color: #1E293B !important;
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+}
+html[data-theme="light"] .ai-chat-input-wrap {
+  background: #FFFFFF !important;
+  border-top: 1px solid rgba(15, 23, 42, 0.09);
+}
+html[data-theme="light"] .ai-chat-input {
+  background: #F4F1EA !important;
+  color: #0F172A !important;
+  border-color: rgba(15, 23, 42, 0.12) !important;
+}
+html[data-theme="light"] .ai-chip {
+  background: #FFFFFF !important;
+  color: #1E293B !important;
+  border-color: rgba(176, 136, 38, 0.32) !important;
+}
+html[data-theme="light"] .ai-room-card {
+  background: #FAF8F4 !important;
+  border-color: rgba(176, 136, 38, 0.28) !important;
+  color: #1E293B !important;
+}
+html[data-theme="light"] .ai-room-card-name {
+  color: #0F172A !important;
+}
+
+/* Rescue Inline Dark-Mode Colors inside Content Areas (Preserves Buttons, Badges & Photos) */
+html[data-theme="light"] :is(.page-content, .card, .glass-card, .stat-card, .modal, .auth-card, .profile-card, .section) [style*="color:#fff"]:not(.btn):not(.badge):not([class*="btn-"]):not([style*="background:#"]):not(.room-card-img *),
+html[data-theme="light"] :is(.page-content, .card, .glass-card, .stat-card, .modal, .auth-card, .profile-card, .section) [style*="color: #fff"]:not(.btn):not(.badge):not([class*="btn-"]):not([style*="background:#"]):not(.room-card-img *),
+html[data-theme="light"] :is(.page-content, .card, .glass-card, .stat-card, .modal, .auth-card, .profile-card, .section) [style*="color:#ffffff"]:not(.btn):not(.badge):not([class*="btn-"]):not([style*="background:#"]),
+html[data-theme="light"] :is(.page-content, .card, .glass-card, .stat-card, .modal, .auth-card, .profile-card, .section) [style*="color:#f1f5f9"],
+html[data-theme="light"] :is(.page-content, .card, .glass-card, .stat-card, .modal, .auth-card, .profile-card, .section) [style*="color:#e2e8f0"] {
+  color: #0F172A !important;
+}
+html[data-theme="light"] :is(.page-content, .card, .glass-card, .stat-card, .modal, .auth-card, .profile-card, .section) [style*="color:#cbd5e1"],
+html[data-theme="light"] :is(.page-content, .card, .glass-card, .stat-card, .modal, .auth-card, .profile-card, .section) [style*="color:#94a3b8"] {
+  color: #475569 !important;
+}
+html[data-theme="light"] :is(.page-content, .modal, .auth-card) [style*="background:#0d1238"],
+html[data-theme="light"] :is(.page-content, .modal, .auth-card) [style*="background:#0d143c"],
+html[data-theme="light"] :is(.page-content, .modal, .auth-card) [style*="background:#111a4a"],
+html[data-theme="light"] :is(.page-content, .modal, .auth-card) [style*="background:rgba(21,31,56"] {
+  background: #FFFFFF !important;
+  color: #0F172A !important;
+}
+html[data-theme="light"] .page-content [style*="background:rgba(255,255,255,0.05)"],
+html[data-theme="light"] .page-content [style*="background: rgba(255, 255, 255, 0.05)"] {
+  background: #F4F1EA !important;
+  color: #1E293B !important;
+}
+
+/* AI Budget Matcher Alerts & Chips (Both Light & Dark Theme) */
+.ai-budget-chip {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(212, 175, 55, 0.3);
+  color: var(--text-main);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: var(--transition);
+  min-height: 30px;
+}
+.ai-budget-chip:hover {
+  border-color: var(--gold);
+  color: var(--gold);
+}
+html[data-theme="light"] .ai-budget-chip,
+html[data-theme="light"] .ai-model-chip {
+  background: #F4F1EA !important;
+  border-color: rgba(154, 122, 46, 0.3) !important;
+  color: #1E293B !important;
+}
+html[data-theme="light"] .ai-budget-chip:hover,
+html[data-theme="light"] .ai-model-chip:hover {
+  background: rgba(201, 168, 76, 0.16) !important;
+  color: #8B6914 !important;
+}
+
+.ai-budget-alert--danger {
+  border: 1px solid rgba(233, 69, 96, 0.45) !important;
+  border-left: 4px solid #e94560 !important;
+  background: rgba(233, 69, 96, 0.08) !important;
+}
+.ai-budget-alert--danger .ai-budget-alert-icon,
+.ai-budget-alert--danger .ai-budget-alert-title,
+.ai-shortfall-note {
+  color: #fda4af;
+}
+html[data-theme="light"] .ai-budget-alert--danger {
+  background: #FFF1F2 !important;
+  border-color: rgba(225, 29, 72, 0.28) !important;
+  border-left: 4px solid #E11D48 !important;
+}
+html[data-theme="light"] .ai-budget-alert--danger .ai-budget-alert-icon,
+html[data-theme="light"] .ai-budget-alert--danger .ai-budget-alert-title,
+html[data-theme="light"] .ai-shortfall-note {
+  color: #BE123C !important;
+  font-weight: 600;
+}
+
+.ai-budget-alert--warn {
+  border: 1px solid rgba(243, 156, 18, 0.45) !important;
+  border-left: 4px solid #f39c12 !important;
+  background: rgba(243, 156, 18, 0.08) !important;
+}
+.ai-budget-alert--warn .ai-budget-alert-icon,
+.ai-budget-alert--warn .ai-budget-alert-title {
+  color: #fcd34d;
+}
+html[data-theme="light"] .ai-budget-alert--warn {
+  background: #FFFBEB !important;
+  border-color: rgba(217, 119, 6, 0.3) !important;
+  border-left: 4px solid #D97706 !important;
+}
+html[data-theme="light"] .ai-budget-alert--warn .ai-budget-alert-icon,
+html[data-theme="light"] .ai-budget-alert--warn .ai-budget-alert-title {
+  color: #B45309 !important;
+}
+
+/* Theme Toggle Button Styling */
+.mh-theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(201, 168, 76, 0.35);
+  background: rgba(201, 168, 76, 0.12);
+  color: var(--gold);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: var(--transition);
+  min-height: 36px;
+}
+.mh-theme-toggle:hover {
+  background: rgba(201, 168, 76, 0.22);
+  transform: translateY(-1px);
+}
+.sidebar .mh-theme-toggle {
+  width: 100%;
+  margin-bottom: 10px;
+  color: #E2C775;
+  background: rgba(201, 168, 76, 0.12);
+  border-color: rgba(201, 168, 76, 0.3);
+}
+body.sidebar-collapsed .sidebar .mh-theme-toggle-label {
+  display: none;
+}
+.mh-floating-theme-toggle {
+  position: fixed;
+  bottom: 24px;
+  left: 20px;
+  z-index: 9990;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.18);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+html[data-theme="light"] .mh-floating-theme-toggle {
+  background: rgba(255, 255, 255, 0.94);
+  color: #8B6914;
+  border-color: rgba(154, 122, 46, 0.35);
+}

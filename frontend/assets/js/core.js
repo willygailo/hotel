@@ -4,6 +4,21 @@
    ============================================================ */
 
 document.addEventListener('DOMContentLoaded', () => {
+  // 0. Initialize Light/Dark Theme UI & fallback toggle for public/auth pages
+  syncMhThemeUI();
+  if (!document.querySelector('[data-theme-toggle]') && document.body) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mh-theme-toggle mh-floating-theme-toggle';
+    btn.setAttribute('data-theme-toggle', '');
+    btn.setAttribute('title', 'Switch Light / Dark Theme');
+    btn.setAttribute('aria-label', 'Switch Light or Dark Theme');
+    btn.innerHTML = '<i class="fa-solid fa-moon" data-theme-icon></i><span class="mh-theme-toggle-label" data-theme-label>Dark Mode</span>';
+    btn.addEventListener('click', toggleMhTheme);
+    document.body.appendChild(btn);
+    syncMhThemeUI();
+  }
+
   // 1. Auto dismiss flash notifications
   const flashes = document.querySelectorAll('.flash-message');
   flashes.forEach(flash => {
@@ -92,6 +107,47 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 });
+
+// Global Light / Dark Theme Switcher (defaults to Warm Ivory Light)
+function getActiveMhTheme() {
+  const attr = document.documentElement.getAttribute('data-theme');
+  if (attr === 'dark' || attr === 'light') return attr;
+  try {
+    const saved = localStorage.getItem('mh_theme');
+    return saved === 'dark' ? 'dark' : 'light';
+  } catch (e) {
+    return 'light';
+  }
+}
+
+function syncMhThemeUI() {
+  const current = getActiveMhTheme();
+  const isLight = current === 'light';
+  const meta = document.getElementById('mhThemeColorMeta');
+  if (meta) {
+    meta.setAttribute('content', isLight ? '#F7F5F0' : '#0A0F2C');
+  }
+  document.querySelectorAll('[data-theme-toggle]').forEach(btn => {
+    const icon = btn.querySelector('[data-theme-icon]');
+    const label = btn.querySelector('[data-theme-label]');
+    if (icon) {
+      icon.className = isLight ? 'fa-solid fa-moon' : 'fa-solid fa-sun';
+    }
+    if (label) {
+      label.textContent = isLight ? 'Dark Mode' : 'Light Mode';
+    }
+    btn.title = isLight ? 'Switch to Dark Navy Mode' : 'Switch to Warm Ivory Light Mode';
+  });
+}
+
+function toggleMhTheme() {
+  const next = getActiveMhTheme() === 'light' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', next);
+  try {
+    localStorage.setItem('mh_theme', next);
+  } catch (e) {}
+  syncMhThemeUI();
+}
 
 // Helper for modal controls
 function openModal(id) {

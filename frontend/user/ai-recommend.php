@@ -139,7 +139,7 @@ $unreadNotifs = unreadNotifCount(currentUserId());
       </div>
 
       <!-- AI Questionnaire Form -->
-      <div class="glass-card" style="padding:28px;margin-bottom:32px;border:1px solid rgba(212,175,55,0.22);background:rgba(21,31,56,0.75);">
+      <div class="glass-card" style="padding:28px;margin-bottom:32px;border:1px solid var(--glass-border);">
         <form action="" method="POST" style="display:grid;grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));gap:18px;align-items:flex-end;">
           <?= csrfField() ?>
           <div class="form-group" style="margin-bottom:0;">
@@ -195,10 +195,10 @@ $unreadNotifs = unreadNotifCount(currentUserId());
         <?php if ($dateError !== ''): ?>
           <div class="flash-message flash-error" style="margin-top:14px;margin-bottom:0;"><i class="fa-solid fa-circle-exclamation"></i><span><?= h($dateError) ?></span></div>
         <?php endif; ?>
-        <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.08);">
+        <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:14px;padding-top:12px;border-top:1px solid var(--border-subtle);">
           <span style="font-size:0.76rem;color:var(--text-muted);margin-right:4px;">Quick Budget:</span>
           <?php foreach ([350, 500, 800, 1500, 2500] as $presetAmt): ?>
-            <button type="button" onclick="setAiBudgetPreset(<?= $presetAmt ?>)" style="background:rgba(255,255,255,0.05);border:1px solid rgba(212,175,55,0.25);color:#e2e8f0;border-radius:999px;padding:3px 11px;font-size:0.75rem;cursor:pointer;">
+            <button type="button" class="ai-budget-chip" onclick="setAiBudgetPreset(<?= $presetAmt ?>)">
               ₱<?= number_format($presetAmt, 0) ?>
             </button>
           <?php endforeach; ?>
@@ -215,16 +215,16 @@ $unreadNotifs = unreadNotifCount(currentUserId());
           $mMultiDorm = $matchResult['multi_dorm_option'] ?? null;
         ?>
         <?php if ($mStatus === 'short_budget' && $mCheapest): ?>
-          <div class="glass-card" style="padding:18px 22px;margin-bottom:22px;border:1px solid rgba(233,69,96,0.45);border-left:4px solid #e94560;background:rgba(233,69,96,0.08);display:flex;align-items:flex-start;gap:14px;">
-            <i class="fa-solid fa-triangle-exclamation" style="color:#f87171;font-size:1.35rem;margin-top:2px;"></i>
-            <div style="font-size:0.92rem;color:#f1f5f9;line-height:1.55;">
-              <strong style="color:#fda4af;">Budget Shortfall — Hanggang <?= formatCurrency($budget) ?> lang ang budget mo:</strong>
+          <div class="glass-card ai-budget-alert ai-budget-alert--danger" style="padding:18px 22px;margin-bottom:22px;display:flex;align-items:flex-start;gap:14px;">
+            <i class="fa-solid fa-triangle-exclamation ai-budget-alert-icon" style="font-size:1.35rem;margin-top:2px;"></i>
+            <div style="font-size:0.92rem;color:var(--text-main);line-height:1.55;">
+              <strong class="ai-budget-alert-title">Budget Shortfall — Hanggang <?= formatCurrency($budget) ?> lang ang budget mo:</strong>
               Walang available na kwarto o dorm bed na <?= formatCurrency($budget) ?>/night pababa para sa <?= (int)$guests ?> pax.
               Ang pinakamura at pinakamalapit na option na kaya ng system ay
               <strong><?= h($mCheapest['name']) ?></strong> (<strong><?= formatCurrency((float)$mCheapest['price_per_night']) ?>/night</strong>) —
-              kulang lang ng <strong style="color:#fda4af;"><?= formatCurrency($mShortfall) ?></strong>.
+              kulang lang ng <strong class="ai-budget-alert-title"><?= formatCurrency($mShortfall) ?></strong>.
               <?php if ($guests > 1 && is_array($mMultiDorm) && !empty($mMultiDorm['room'])): ?>
-                <div style="margin-top:6px;font-size:0.84rem;color:#cbd5e1;">
+                <div style="margin-top:6px;font-size:0.84rem;color:var(--text-muted);">
                   <i class="fa-solid fa-bed" style="color:var(--gold);"></i>
                   <strong>Dormitory Alternative:</strong> <?= (int)$mMultiDorm['beds_needed'] ?> Dormitory Beds =
                   <strong><?= formatCurrency((float)$mMultiDorm['total_per_night']) ?>/night</strong>
@@ -234,19 +234,19 @@ $unreadNotifs = unreadNotifCount(currentUserId());
             </div>
           </div>
         <?php elseif ($mStatus === 'preference_short' && $mCeiling): ?>
-          <div class="glass-card" style="padding:18px 22px;margin-bottom:22px;border:1px solid rgba(243,156,18,0.45);border-left:4px solid #f39c12;background:rgba(243,156,18,0.08);display:flex;align-items:flex-start;gap:14px;">
-            <i class="fa-solid fa-circle-info" style="color:#fbbf24;font-size:1.35rem;margin-top:2px;"></i>
-            <div style="font-size:0.92rem;color:#f1f5f9;line-height:1.55;">
-              <strong style="color:#fcd34d;">Short for Deluxe &amp; Suites — Hanggang <?= h($mCeiling['name']) ?> (<?= formatCurrency((float)$mCeiling['price_per_night']) ?>) lang ang abot ng <?= formatCurrency($budget) ?> budget mo.</strong>
+          <div class="glass-card ai-budget-alert ai-budget-alert--warn" style="padding:18px 22px;margin-bottom:22px;display:flex;align-items:flex-start;gap:14px;">
+            <i class="fa-solid fa-circle-info ai-budget-alert-icon" style="font-size:1.35rem;margin-top:2px;"></i>
+            <div style="font-size:0.92rem;color:var(--text-main);line-height:1.55;">
+              <strong class="ai-budget-alert-title">Short for Deluxe &amp; Suites — Hanggang <?= h($mCeiling['name']) ?> (<?= formatCurrency((float)$mCeiling['price_per_night']) ?>) lang ang abot ng <?= formatCurrency($budget) ?> budget mo.</strong>
               <?php if ($mNext): ?>
                 Para sa pinakamalapit na Deluxe/Suite option (<strong><?= h($mNext['name']) ?></strong> at <?= formatCurrency((float)$mNext['price_per_night']) ?>/night), kulang pa ng <strong><?= formatCurrency((float)$mNext['_shortfall']) ?></strong>.
               <?php endif; ?>
             </div>
           </div>
         <?php elseif ($mStatus === 'pax_exceeded' && !empty($recommendations)): ?>
-          <div class="glass-card" style="padding:18px 22px;margin-bottom:22px;border:1px solid rgba(243,156,18,0.45);border-left:4px solid #f39c12;background:rgba(243,156,18,0.08);display:flex;align-items:flex-start;gap:14px;">
-            <i class="fa-solid fa-users-viewfinder" style="color:#fbbf24;font-size:1.35rem;margin-top:2px;"></i>
-            <div style="font-size:0.92rem;color:#f1f5f9;line-height:1.55;">
+          <div class="glass-card ai-budget-alert ai-budget-alert--warn" style="padding:18px 22px;margin-bottom:22px;display:flex;align-items:flex-start;gap:14px;">
+            <i class="fa-solid fa-users-viewfinder ai-budget-alert-icon" style="font-size:1.35rem;margin-top:2px;"></i>
+            <div style="font-size:0.92rem;color:var(--text-main);line-height:1.55;">
               <strong>Group Size Notice (<?= (int)$guests ?> pax):</strong> Walang single room na may capacity para sa <?= (int)$guests ?> katao nang sabay (max single room ay 4 pax). Narito ang pinakamalaking rooms o multiple dormitory beds (<?= (int)$guests ?> beds ≈ <?= is_array($mMultiDorm) ? formatCurrency((float)$mMultiDorm['total_per_night']) . '/night' : 'contact frontdesk' ?>).
             </div>
           </div>
@@ -254,12 +254,12 @@ $unreadNotifs = unreadNotifCount(currentUserId());
           <?php $topRec = $recommendations[0]; ?>
           <div class="glass-card" style="padding:16px 20px;margin-bottom:22px;border-left:4px solid var(--gold);display:flex;align-items:flex-start;gap:12px;">
             <i class="fa-solid fa-robot" style="color:var(--gold);font-size:1.3rem;margin-top:2px;"></i>
-            <div style="font-size:0.9rem;color:#e2e8f0;line-height:1.5;">
+            <div style="font-size:0.9rem;color:var(--text-main);line-height:1.5;">
               <strong>Marvi's Top Match:</strong> <strong><?= h($topRec['name']) ?></strong> (<?= formatCurrency((float)$topRec['price_per_night']) ?>/night, max <?= (int)$topRec['capacity'] ?> pax)
               <?php if ($budget > 0 && $budget >= (float)$topRec['price_per_night']): ?>
                 — saves you <strong><?= formatCurrency($budget - (float)$topRec['price_per_night']) ?></strong> under your ₱<?= number_format($budget, 0) ?> budget.
               <?php endif; ?>
-              <div style="margin-top:4px;font-size:0.83rem;color:#cbd5e1;">
+              <div style="margin-top:4px;font-size:0.83rem;color:var(--text-muted);">
                 <span style="color:var(--gold);font-weight:600;">Budget Ceiling:</span> Hanggang <strong><?= h($mCeiling['name']) ?> (<?= formatCurrency((float)$mCeiling['price_per_night']) ?>/night)</strong> lang ang kaya ng ₱<?= number_format($budget, 0) ?> budget mo.
                 <?php if ($mNext): ?>
                   Next higher tier: <strong><?= h($mNext['name']) ?></strong> (<?= formatCurrency((float)$mNext['price_per_night']) ?>/night — add <strong><?= formatCurrency((float)$mNext['_shortfall']) ?></strong>).
@@ -268,9 +268,9 @@ $unreadNotifs = unreadNotifCount(currentUserId());
             </div>
           </div>
         <?php elseif ($mStatus === 'no_availability'): ?>
-          <div class="glass-card" style="padding:16px 20px;margin-bottom:22px;border-left:4px solid #e94560;background:rgba(233,69,96,0.08);display:flex;align-items:center;gap:12px;">
-            <i class="fa-solid fa-calendar-xmark" style="color:#f87171;font-size:1.3rem;"></i>
-            <div style="font-size:0.9rem;color:#f1f5f9;">
+          <div class="glass-card ai-budget-alert ai-budget-alert--danger" style="padding:16px 20px;margin-bottom:22px;display:flex;align-items:center;gap:12px;">
+            <i class="fa-solid fa-calendar-xmark ai-budget-alert-icon" style="font-size:1.3rem;"></i>
+            <div style="font-size:0.9rem;color:var(--text-main);">
               <strong>Fully Booked on Selected Dates:</strong> Lahat ng kwarto ay may active booking mula <?= h($checkIn) ?> hanggang <?= h($checkOut) ?>. Subukan ang ibang dates.
             </div>
           </div>
@@ -279,7 +279,7 @@ $unreadNotifs = unreadNotifCount(currentUserId());
 
       <!-- Recommendation Results Section -->
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:18px;">
-        <h2 style="font-family:var(--font-serif);font-size:1.35rem;color:#fff;margin:0;display:flex;align-items:center;gap:8px;">
+        <h2 style="font-family:var(--font-serif);font-size:1.35rem;color:var(--white);margin:0;display:flex;align-items:center;gap:8px;">
           <span><?= $searched ? (($matchResult['status'] ?? '') === 'short_budget' ? 'Closest Options (Budget Shortfall)' : 'AI Suggestions for You') : 'Top Curated AI Recommendations' ?></span>
           <span style="font-size:0.82rem;font-family:var(--font-sans);font-weight:400;color:var(--text-muted);">(<?= count($recommendations) ?> found)</span>
         </h2>
@@ -364,7 +364,7 @@ $unreadNotifs = unreadNotifCount(currentUserId());
                     <div class="room-price-main"><?= formatCurrency($rec['price_per_night']) ?></div>
                     <div class="room-price-sub"><?= $rec['is_dorm'] ? 'per bed / night' : 'per night' ?></div>
                     <?php if ($isShortCard && $budget > 0): ?>
-                      <div style="font-size:0.72rem;color:#fda4af;margin-top:2px;">
+                      <div class="ai-shortfall-note" style="font-size:0.72rem;margin-top:2px;">
                         Budget: <?= formatCurrency($budget) ?> · Need +<?= formatCurrency($shortfallAmt) ?>
                       </div>
                     <?php elseif ($nights > 1): ?>

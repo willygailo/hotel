@@ -1513,30 +1513,102 @@ function parseAiActionMarkers(string $rawText): array {
 }
 
 /**
- * Convert an AI response (HTML or Markdown) into clean, natural plain text for browser Text-to-Speech.
+ * Convert an AI response (HTML or Markdown) into clean, natural plain text for Text-to-Speech.
  */
 function aiPlainTextForSpeech(string $text): string {
     $parsed = parseAiActionMarkers($text);
     $plain = $parsed['clean_text'];
 
-    // Preserve natural pauses at line breaks and list boundaries
-    $plain = preg_replace('/<(?:br\s*\/?|\/p|\/li|\/div)>/i', '. ', $plain);
+    // Preserve natural sentence pauses at line breaks and list boundaries
+    $plain = preg_replace('/<(?:br\s*\/?|\/p|\/li|\/div|\/ol|\/ul)>/i', '. ', $plain);
+    $plain = preg_replace('/<li\b[^>]*>/i', ' ', $plain);
     $plain = strip_tags($plain);
     $plain = html_entity_decode($plain, ENT_QUOTES | ENT_HTML5, 'UTF-8');
 
     // Remove markdown formatting tokens and URLs
     $plain = preg_replace('/https?:\/\/\S+/i', '', $plain);
     $plain = preg_replace('/[*_`#~]+/', '', $plain);
-    $plain = str_replace(['•', '→', '—', '–'], [', ', ', ', ', ', ' '], $plain);
+    $plain = str_replace(['•', '—', '–'], [', ', ', ', ' '], $plain);
+    $plain = preg_replace('/\s*(?:→|->|&rarr;)\s*/iu', ', ', $plain);
 
-    // Strip emoji / pictograph Unicode blocks so TTS sounds natural
-    $plain = preg_replace('/[\x{1F300}-\x{1FAFF}\x{2600}-\x{27BF}\x{FE0F}]/u', '', $plain);
+    // Strip emoji / pictograph Unicode blocks & zero-width joiners so TTS sounds natural
+    $plain = preg_replace('/[\x{1F1E6}-\x{1F1FF}\x{1F300}-\x{1FAFF}\x{2600}-\x{27BF}\x{FE0E}\x{FE0F}\x{200D}]/u', '', $plain);
 
     // Normalize punctuation & whitespace
-    $plain = preg_replace('/\s*\.\s*\.+/', '. ', $plain);
+    $plain = preg_replace('/\s*,\s*,+/', ', ', $plain);
+    $plain = preg_replace('/\s*\.\s*(?:,\s*|\.+)+/', '. ', $plain);
     $plain = preg_replace('/\s+/', ' ', $plain);
 
-    return trim($plain);
+    return trim((string)$plain);
+}
+
+/**
+ * Normalize plain text specifically for natural Tagalog ('tl') or English ('en') speech pronunciation
+ * (handles currency, rates, room codes, slashes, acronyms, and all-caps names).
+ */
+function formatAiSpeechScript(string $text, string $lang = 'tl'): string {
+    $s = aiPlainTextForSpeech($text);
+    if ($s === '') {
+        return '';
+    }
+
+    $isTl = ($lang !== 'en');
+
+    // Normalize all-caps account holder name and social handles so TTS reads them as names, not acronyms
+    $s = preg_replace('/\bWILLY\s+GAILO\b/u', 'Willy Gailo', $s);
+    $s = preg_replace('/\(\s*@[a-zA-Z0-9_.]+\s*\)/u', '', $s);
+    $s = preg_replace('/@([a-zA-Z0-9_.]+)/u', 'at $1', $s);
+
+    // Currency & rate units (e.g., "₱350/bed·night", "₱1,500.00 / night", "₱800/gabi")
+    $s = preg_replace('/₱\s*([\d,]+)(?:\.00)?\b/u', '$1 pesos', $s);
+    $s = str_replace('₱', 'pesos ', $s);
+
+    if ($isTl) {
+        $s = preg_replace('/\s*\/\s*bed\s*[·\/.]\s*night\b/iu', ' bawat kama kada gabi', $s);
+        $s = preg_replace('/\s*\/\s*(?:gabi|night)\b/iu', ' bawat gabi', $s);
+        $s = preg_replace('/\b(\d+)\s*\+\s*nights?\b/iu', '$1 o higit pang gabi', $s);
+        $s = preg_replace('/\bcheck-in\s*\/\s*(?:check-)?out\b/iu', 'check-in at check-out', $s);
+        $s = preg_replace('/\bgcash\s*\/\s*maya\b/iu', 'GCash o Maya', $s);
+        $s = preg_replace('/\bmaya\s*\/\s*gcash\b/iu', 'Maya o GCash', $s);
+        $s = preg_replace('/\bmaya\s*\/\s*instapay\b/iu', 'Maya o InstaPay', $s);
+        $s = preg_replace('/\bfrontdesk\s*\/\s*admin\b/iu', 'Frontdesk o Admin', $s);
+        $s = preg_replace('/\bjpg\s*\/\s*png\s*\/\s*webp\s*\/\s*pdf\b/iu', 'J P G, P N G, Web P, o P D F', $s);
+        $s = preg_replace('/\bjpg\s*\/\s*png\s*\/\s*pdf\b/iu', 'J P G, P N G, o P D F', $s);
+        $s = preg_replace('/\b(\d+)\s*pax\b/iu', '$1 katao', $s);
+    } else {
+        $s = preg_replace('/\s*\/\s*bed\s*[·\/.]\s*night\b/iu', ' per bed per night', $s);
+        $s = preg_replace('/\s*\/\s*(?:night|gabi)\b/iu', ' per night', $s);
+        $s = preg_replace('/\b(\d+)\s*\+\s*nights?\b/iu', '$1 or more nights', $s);
+        $s = preg_replace('/\bcheck-in\s*\/\s*(?:check-)?out\b/iu', 'check-in and check-out', $s);
+        $s = preg_replace('/\bgcash\s*\/\s*maya\b/iu', 'GCash or Maya', $s);
+        $s = preg_replace('/\bmaya\s*\/\s*gcash\b/iu', 'Maya or GCash', $s);
+        $s = preg_replace('/\bmaya\s*\/\s*instapay\b/iu', 'Maya or InstaPay', $s);
+        $s = preg_replace('/\bfrontdesk\s*\/\s*admin\b/iu', 'Frontdesk or Admin', $s);
+        $s = preg_replace('/\bjpg\s*\/\s*png\s*\/\s*webp\s*\/\s*pdf\b/iu', 'J P G, P N G, Web P, or P D F', $s);
+        $s = preg_replace('/\bjpg\s*\/\s*png\s*\/\s*pdf\b/iu', 'J P G, P N G, or P D F', $s);
+        $s = preg_replace('/\b(\d+)\s*pax\b/iu', '$1 guests', $s);
+    }
+
+    // Shared hotel abbreviations, room codes, & technical units
+    $s = preg_replace('/\b24\/7\b/u', '24 7', $s);
+    $s = preg_replace('/\b(\d+)\s*Mbps\b/iu', '$1 megabits per second', $s);
+    $s = preg_replace('/\bRoom\s*#\s*([A-Za-z0-9]+)\b/iu', 'Room $1', $s);
+    $s = preg_replace('/#([A-Z]{2,4}-[A-Z0-9-]+)/u', '$1', $s);
+    $s = preg_replace('/\bD0([1-9])\b/u', 'D zero $1', $s);
+    $s = preg_replace('/\bKYC\b/u', 'K Y C', $s);
+    $s = preg_replace('/\bQR\b/u', 'Q R', $s);
+    $s = preg_replace('/\bCCTV\b/u', 'C C T V', $s);
+    $s = preg_replace('/\bPDF\b/u', 'P D F', $s);
+    $s = preg_replace('/\bAir\s+Con\b/iu', 'Aircon', $s);
+    $s = preg_replace('/\bWiFi\b/iu', 'Wi-Fi', $s);
+
+    // Replace remaining word/word slashes and middle-dot separators cleanly
+    $slashWord = $isTl ? ' o ' : ' or ';
+    $s = preg_replace('/(?<=\p{L})\s*\/\s*(?=\p{L})/u', $slashWord, $s);
+    $s = preg_replace('/\s+·\s+/u', ', ', (string)$s);
+
+    $s = preg_replace('/\s+/', ' ', (string)$s);
+    return trim((string)$s);
 }
 
 /**

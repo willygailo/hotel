@@ -87,7 +87,7 @@ function csrfField(): string {
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     // Exempt public read-only AI chatbot and Slim 4 REST API (which runs PSR-15 RoleAuthMiddleware + CsrfProtectionMiddleware with JSON responses)
     $uri = $_SERVER['REQUEST_URI'] ?? '';
-    $isPublicChatbot = (strpos($uri, 'ai/chatbot.php') !== false);
+    $isPublicChatbot = (strpos($uri, 'ai/chatbot.php') !== false || strpos($uri, 'ai/tts.php') !== false);
     $isSlimApi = (strpos($uri, 'backend/api/') !== false);
     // Allow auth HTML pages to render their own styled in-page CSRF error message (they all verify CSRF before processing POST)
     $isAuthFormPage = (bool)preg_match('#/(?:auth/(?:login|register|forgot-password|reset-password|resend-verification|register-staff|setup-admin)|(?:staff|admin)/login)\.php(?:$|\?)#i', $uri);

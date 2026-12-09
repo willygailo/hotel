@@ -6,12 +6,14 @@
 (function () {
   const STORAGE_KEY_PREFIX = 'mh_ai_chat_v2_u';
   const VOICE_REPLY_KEY    = 'mh_ai_voice_reply';
-  const VOICE_LANG_KEY     = 'mh_ai_voice_lang';
+  const VOICE_MODE_KEY     = 'mh_ai_voice_mode';
 
   const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition || null;
   const hasSpeechSynthesis =
     typeof window.speechSynthesis !== 'undefined' &&
     typeof window.SpeechSynthesisUtterance !== 'undefined';
+  const hasHtmlAudio = typeof window.Audio !== 'undefined';
+  const SILENT_WAV_DATA_URI = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
   const userAgent = navigator.userAgent || '';
   const isInAppWebView = /FBAN|FBAV|Messenger|Instagram|Line\/|MicroMessenger|\bwv\b|BytedanceWebview|TikTok/i.test(userAgent);
@@ -22,12 +24,15 @@
   let recognition = null;
   let isListening = false;
   let isSpeaking = false;
+  let activeSpeakingLang = 'tl';
   let lastInputWasVoice = false;
   let voiceReplyEnabled = localStorage.getItem(VOICE_REPLY_KEY) === '1';
-  let voiceLang = localStorage.getItem(VOICE_LANG_KEY) === 'en-US' ? 'en-US' : 'fil-PH';
-  let conversationTurns = []; // [{ role: 'user'|'assistant', text: string, html?: string, plain?: string, lang?: string }]
+  const savedVoiceMode = localStorage.getItem(VOICE_MODE_KEY);
+  let voiceMode = (savedVoiceMode === 'fil-PH' || savedVoiceMode === 'en-US') ? savedVoiceMode : 'auto';
+  let conversationTurns = []; // [{ role: 'user'|'assistant', text: string, html?: string, plain?: string, speech?: string, lang?: string }]
 
   let speechUnlocked = false;
+  let audioUnlocked = false;
   let cachedVoices = [];
   let activeSpeechRunId = 0;
   let speechDelayTimer = null;
@@ -35,6 +40,13 @@
   let speechKeepAliveTimer = null;
   let activeSpeakButton = null;
   let shownTtsDiagnostic = false;
+
+  const ttsAudioEl = hasHtmlAudio ? new window.Audio() : null;
+  if (ttsAudioEl) {
+    ttsAudioEl.preload = 'auto';
+  }
+  let activeTtsAbortController = null;
+  let activeAudioBlobUrl = null;
 
   let activeRecognitionRunId = 0;
   let cancelNextVoiceSend = false;
@@ -54,6 +66,13 @@
     if (window.HOTEL_AI_ENDPOINT) return window.HOTEL_AI_ENDPOINT;
     const isHotelSubdir = window.location.pathname.startsWith('/hotel');
     return (isHotelSubdir ? '/hotel' : '') + '/ai/chatbot.php';
+  }
+
+  function getTtsEndpoint() {
+    const cfg = getConfig();
+    if (cfg.ttsEndpoint) return cfg.ttsEndpoint;
+    const chatUrl = getChatbotEndpoint();
+    return chatUrl.replace(/chatbot\.php(\?.*)?$/i, 'tts.php');
   }
 
   function getCsrfToken() {
@@ -112,9 +131,35 @@
   }
 
   /**
-   * Synchronously warm up/unlock speechSynthesis inside a user gesture so async SSE replies can speak.
+   * Synchronously warm up/unlock both HTML5 Audio and speechSynthesis inside a user gesture
+   * so async SSE replies can auto-speak cleanly.
    */
   function unlockSpeechSynthesis() {
+    if (ttsAudioEl && !audioUnlocked) {
+      try {
+        if (!isSpeaking) {
+          ttsAudioEl.muted = true;
+          ttsAudioEl.src = SILENT_WAV_DATA_URI;
+          const p = ttsAudioEl.play();
+          if (p && typeof p.then === 'function') {
+            p.then(() => {
+              ttsAudioEl.pause();
+              ttsAudioEl.currentTime = 0;
+              ttsAudioEl.muted = false;
+              audioUnlocked = true;
+            }).catch(() => {
+              ttsAudioEl.muted = false;
+            });
+          } else {
+            audioUnlocked = true;
+            ttsAudioEl.muted = false;
+          }
+        }
+      } catch (e) {
+        if (ttsAudioEl) ttsAudioEl.muted = false;
+      }
+    }
+
     if (!hasSpeechSynthesis || speechUnlocked) return;
     try {
       if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
@@ -175,7 +220,13 @@
         if (turn.role === 'user') {
           appendMessageElement(escHtml(turn.text || ''), true, false, '');
         } else if (turn.role === 'assistant') {
-          appendMessageElement(turn.html || escHtml(turn.text || ''), false, !!turn.isWarning, turn.plain || '', turn.lang || 'tl');
+          appendMessageElement(
+            turn.html || escHtml(turn.text || ''),
+            false,
+            !!turn.isWarning,
+            turn.speech || turn.plain || '',
+            turn.lang || 'tl'
+          );
         }
       });
     } catch (e) {}
@@ -197,11 +248,15 @@
   }
 
   function updateVoiceLangUI() {
-    const label = voiceLang === 'en-US' ? 'EN' : 'PH';
-    const title =
-      voiceLang === 'en-US'
-        ? 'Voice Language: English (US) — Click to switch to PH/Tagalog'
-        : 'Voice Language: Tagalog / PH — Click to switch to English';
+    let label = 'AUTO';
+    let title = 'Voice: Auto-Detect (Tagalog / English) — Click to switch mode';
+    if (voiceMode === 'fil-PH') {
+      label = 'PH';
+      title = 'Voice: Filipino / Tagalog — Click to switch to English';
+    } else if (voiceMode === 'en-US') {
+      label = 'EN';
+      title = 'Voice: English (US) — Click to switch to Auto-Detect';
+    }
 
     const barLangBtn = document.getElementById('aiVoiceLangBtn');
     const quickLangBtn = document.getElementById('aiVoiceLangQuickBtn');
@@ -209,7 +264,8 @@
       if (!btn) return;
       btn.textContent = label;
       btn.title = title;
-      btn.classList.toggle('is-en', voiceLang === 'en-US');
+      btn.classList.toggle('is-en', voiceMode === 'en-US');
+      btn.classList.toggle('is-auto', voiceMode === 'auto');
     });
   }
 
@@ -238,13 +294,16 @@
     if (isListening) {
       bar.style.display = 'flex';
       bar.className = 'ai-voice-bar is-listening';
-      txt.textContent = voiceLang === 'en-US' ? 'Listening (English)... Tap mic when done' : 'Nakikinig (PH)... I-tap ang mic pag tapos';
+      txt.textContent = voiceMode === 'en-US'
+        ? 'Listening (English)... Tap mic when done'
+        : 'Nakikinig (Tagalog / English)... I-tap ang mic pag tapos';
       setHeaderStatus('listening', 'Listening via Mic...');
     } else if (isSpeaking) {
       bar.style.display = 'flex';
       bar.className = 'ai-voice-bar is-speaking';
-      txt.textContent = 'Marvi is speaking...';
-      setHeaderStatus('online', 'Speaking Reply...');
+      const langBadge = activeSpeakingLang === 'en' ? 'English Voice' : 'Tagalog Voice';
+      txt.textContent = `Marvi is speaking (${langBadge})...`;
+      setHeaderStatus('online', `Speaking (${langBadge})...`);
     } else {
       bar.style.display = 'none';
       if (!isStreaming) {
@@ -259,12 +318,12 @@
     if (!btn || !icon) return;
 
     btn.style.display = 'flex';
-    if (!hasSpeechSynthesis) {
+    if (!hasSpeechSynthesis && !hasHtmlAudio) {
       btn.classList.remove('active');
       btn.classList.add('is-unsupported');
       btn.setAttribute('aria-pressed', 'false');
       icon.className = 'fa-solid fa-volume-xmark';
-      btn.title = 'Text-to-Speech unavailable in this browser';
+      btn.title = 'Voice Playback unavailable in this browser';
       return;
     }
 
@@ -273,17 +332,27 @@
     btn.setAttribute('aria-pressed', voiceReplyEnabled ? 'true' : 'false');
     icon.className = voiceReplyEnabled ? 'fa-solid fa-volume-high' : 'fa-solid fa-volume-xmark';
     btn.title = voiceReplyEnabled
-      ? 'AI Voice Reply: ON (Click to mute)'
+      ? 'AI Voice Reply: ON (Auto-detect Tagalog / English)'
       : 'AI Voice Reply: OFF (Click to enable auto-speak)';
   }
 
-  function setSpeakButtonState(btn, speaking) {
+  function setSpeakButtonState(btn, state) {
     if (!btn) return;
-    btn.classList.toggle('is-speaking', speaking);
-    btn.innerHTML = speaking
-      ? '<i class="fa-solid fa-stop"></i> Stop'
-      : '<i class="fa-solid fa-volume-high"></i> Listen';
-    btn.title = speaking ? 'Stop speaking' : 'Listen to this reply';
+    const isSpeakingState = state === true || state === 'speaking';
+    const isLoadingState = state === 'loading';
+    btn.classList.toggle('is-speaking', isSpeakingState || isLoadingState);
+    if (isLoadingState) {
+      btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Loading...';
+      btn.title = 'Preparing voice... (click to stop)';
+    } else if (isSpeakingState) {
+      btn.innerHTML = '<i class="fa-solid fa-stop"></i> Stop';
+      btn.title = 'Stop speaking';
+    } else {
+      const langTag = btn.dataset.speechLang === 'en' ? 'EN' : 'PH';
+      const label = voiceMode === 'auto' ? `Listen (${langTag})` : 'Listen';
+      btn.innerHTML = `<i class="fa-solid fa-volume-high"></i> ${label}`;
+      btn.title = langTag === 'en' ? 'Listen in English voice' : 'Pakinggan sa Tagalog voice';
+    }
   }
 
   function clearSpeechTimers() {
@@ -301,21 +370,166 @@
     }
   }
 
-  function normalizeTextForSpeech(rawText) {
+  function releaseActiveAudio() {
+    if (activeTtsAbortController) {
+      try {
+        activeTtsAbortController.abort();
+      } catch (e) {}
+      activeTtsAbortController = null;
+    }
+    if (ttsAudioEl) {
+      try {
+        ttsAudioEl.onended = null;
+        ttsAudioEl.onerror = null;
+        ttsAudioEl.pause();
+        ttsAudioEl.removeAttribute('src');
+        ttsAudioEl.load();
+      } catch (e) {}
+    }
+    if (activeAudioBlobUrl) {
+      try {
+        URL.revokeObjectURL(activeAudioBlobUrl);
+      } catch (e) {}
+      activeAudioBlobUrl = null;
+    }
+  }
+
+  function detectClientSpeechLanguage(rawText, fallbackLang = 'tl') {
+    const rawLower = String(rawText || '').trim().toLowerCase();
+    if (!rawLower) return fallbackLang === 'en' ? 'en' : 'tl';
+
+    let tlScore = 0;
+    let enScore = 0;
+
+    const hyphenMatches = rawLower.match(/\b(?:mag|nag|pag|pa|ma|na|maka|naka|paki|ipa|i)-[a-z]{2,}\b/g);
+    if (hyphenMatches) tlScore += hyphenMatches.length * 4;
+    if (/\bpang-?gabi\b|\bmag-?asawa\b|\baraw-araw\b/.test(rawLower)) tlScore += 4;
+
+    const words = rawLower
+      .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+      .split(/\s+/)
+      .filter(Boolean);
+    if (words.length === 0) return fallbackLang === 'en' ? 'en' : 'tl';
+
+    const strongTagalog = {
+      po: 4, opo: 4, ho: 3, oho: 3,
+      kumusta: 4, kamusta: 4, salamat: 4, paumanhin: 4, mangyaring: 4,
+      ang: 3, mga: 4, ng: 3, nang: 3, sa: 2, ay: 3, ba: 3,
+      ko: 3, mo: 3, ka: 3, ako: 3, ikaw: 3, siya: 3, niya: 3,
+      nila: 3, kami: 3, tayo: 3, kayo: 3, natin: 3, namin: 3,
+      ito: 3, iyan: 3, iyon: 3, yan: 3, yun: 3, yung: 3, ung: 3,
+      eto: 3, heto: 3, dito: 3, doon: 3, dyan: 3, diyan: 3,
+      ano: 3, anong: 3, alin: 3, ilan: 3, ilang: 3,
+      paano: 4, pano: 4, magkano: 4, kano: 3,
+      saan: 4, san: 2, nasaan: 4, kailan: 4, kelan: 4,
+      sino: 3, kanino: 3, bakit: 4,
+      meron: 4, mayroon: 4, merong: 4, wala: 3, walang: 4,
+      pwede: 4, puwede: 4, pede: 4, maaari: 4, maari: 4,
+      dapat: 3, gusto: 3, nais: 3, kailangan: 3, kinakailangan: 4,
+      kwarto: 4, kuwarto: 4, presyo: 3, badyet: 4, halaga: 3, halagang: 4,
+      sukli: 3, bakante: 4, bakanteng: 4, oras: 3,
+      bayad: 3, magbayad: 4, bayaran: 4, resibo: 3,
+      araw: 3, gabi: 3, tanghali: 3, umaga: 3, hapon: 3,
+      bukas: 3, ngayon: 3, kahapon: 3, mamaya: 3, kanina: 3,
+      tulong: 3, tulungan: 3, rekomenda: 3, inirerekomenda: 4,
+      maganda: 3, magandang: 4, gandang: 3,
+      mura: 3, murang: 4, pinakamura: 4, pinakamurang: 4, mahal: 3,
+      tulugan: 3, gamit: 2, gamitin: 3,
+      ninyo: 3, inyo: 3, inyong: 3, aming: 3, atin: 3, ating: 3, iyong: 3,
+      tumatanggap: 4, subalit: 3, pero: 3, habang: 3, kapag: 3, kung: 3,
+      tapos: 3, tsaka: 3, kasi: 3, kase: 3, naman: 3, nga: 3,
+      lang: 3, lamang: 3, din: 2, rin: 2, daw: 2, raw: 2,
+      pala: 2, muna: 3, ulit: 3, agad: 3, lahat: 3, bawat: 3, kada: 3,
+      iba: 3, ibang: 3, punta: 3, ipunta: 4, pumunta: 4, dalhin: 3, sige: 3,
+      oo: 3, hindi: 4, di: 2, huwag: 3, wag: 3,
+      tungkol: 3, para: 2, hanggang: 3, mula: 3, kopyahin: 3, piliin: 3,
+      ilagay: 3, pindutin: 3, makikita: 3, narito: 4, bisita: 3, katao: 3,
+      pamilya: 3, barkada: 3, boses: 3, tanong: 3, tanungin: 3, sagot: 3
+    };
+
+    const englishMarkers = {
+      the: 2, is: 2, are: 2, was: 2, were: 2, am: 2, be: 2, been: 2,
+      do: 2, does: 2, did: 2, can: 2, could: 2, would: 2, should: 2,
+      will: 2, shall: 2, have: 2, has: 2, had: 2,
+      what: 3, how: 3, where: 3, when: 3, why: 3, who: 3, which: 3,
+      please: 2, thank: 2, thanks: 2, hello: 2,
+      your: 2, you: 2, our: 2, we: 2, my: 2, me: 2, their: 2, they: 2, i: 2,
+      this: 2, that: 2, these: 2, those: 2, here: 2, there: 2,
+      with: 2, from: 2, about: 2, into: 2, before: 2, after: 2,
+      between: 2, without: 2, under: 2, through: 2, during: 2,
+      for: 2, and: 2, or: 2, not: 2, but: 2, if: 2,
+      much: 2, many: 2, any: 2, some: 2, each: 2, per: 2,
+      strictly: 2, directly: 2, currently: 2, promptly: 2, guests: 2
+    };
+
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      if (Object.prototype.hasOwnProperty.call(strongTagalog, w)) {
+        tlScore += strongTagalog[w];
+      } else if (Object.prototype.hasOwnProperty.call(englishMarkers, w)) {
+        enScore += englishMarkers[w];
+      }
+      if (w === 'may') {
+        const nextW = words[i + 1] || '';
+        if (/^(i|we|be|have|not|also|need|take|\d+)$/.test(nextW)) {
+          enScore += 2;
+        } else if (i === 0 && nextW !== '') {
+          tlScore += 2;
+        }
+      }
+      if (w.length >= 6 && !Object.prototype.hasOwnProperty.call(englishMarkers, w)
+          && /^(magpa|nagpa|pagpa|makapag|nakapag|napaka|pinaka|pakipa|ipapa|magka|nagka)/.test(w)) {
+        tlScore += 3;
+      }
+    }
+
+    if (tlScore >= 3 && words.includes('at')) {
+      tlScore += 1;
+    }
+
+    if (tlScore >= 3 && tlScore >= enScore * 0.45) return 'tl';
+    if (tlScore > enScore && tlScore >= 2) return 'tl';
+    if (enScore > 0) return 'en';
+    return fallbackLang === 'en' ? 'en' : 'tl';
+  }
+
+  function resolveSpokenLang(rawText, serverLangCode) {
+    if (voiceMode === 'fil-PH') return 'tl';
+    if (voiceMode === 'en-US') return 'en';
+    const fallback = serverLangCode === 'en' ? 'en' : 'tl';
+    return detectClientSpeechLanguage(rawText, fallback);
+  }
+
+  function normalizeTextForSpeech(rawText, langCode = 'tl') {
     let text = String(rawText || '').trim();
     if (!text) return '';
 
-    // Speak Philippine peso figures naturally (e.g. "₱1,500.00" -> "1,500 pesos")
+    const isTl = langCode !== 'en';
+    text = text.replace(/\bWILLY\s+GAILO\b/g, 'Willy Gailo');
+    text = text.replace(/\(\s*@[a-zA-Z0-9_.]+\s*\)/g, '');
     text = text.replace(/₱\s*([\d,]+)(?:\.00)?\b/g, '$1 pesos');
     text = text.replace(/₱/g, 'pesos ');
-    text = text.replace(/\s*\/gabi\b/gi, ' bawat gabi');
-    text = text.replace(/\s*\/night\b/gi, ' per night');
+
+    if (isTl) {
+      text = text.replace(/\s*\/\s*bed\s*[·/.]\s*night\b/gi, ' bawat kama kada gabi');
+      text = text.replace(/\s*\/\s*(?:gabi|night)\b/gi, ' bawat gabi');
+      text = text.replace(/\b(\d+)\s*pax\b/gi, '$1 katao');
+    } else {
+      text = text.replace(/\s*\/\s*bed\s*[·/.]\s*night\b/gi, ' per bed per night');
+      text = text.replace(/\s*\/\s*(?:night|gabi)\b/gi, ' per night');
+      text = text.replace(/\b(\d+)\s*pax\b/gi, '$1 guests');
+    }
+
+    text = text.replace(/\b24\/7\b/g, '24 7');
+    text = text.replace(/\bD0([1-9])\b/g, 'D zero $1');
+    text = text.replace(/\bKYC\b/g, 'K Y C');
+    text = text.replace(/\bQR\b/g, 'Q R');
     text = text.replace(/\s+/g, ' ').trim();
     return text;
   }
 
-  function splitSpeechChunks(text) {
-    const normalized = normalizeTextForSpeech(text);
+  function splitSpeechChunks(text, langCode = 'tl') {
+    const normalized = normalizeTextForSpeech(text, langCode);
     if (!normalized) return [];
 
     // Split on sentence punctuation first so Chromium never hits the ~15s cutoff bug
@@ -353,11 +567,15 @@
       return { voice: null, lang: targetLang };
     }
 
+    const byName = (re) => voices.find((v) => v.name && re.test(v.name));
     let preferred = null;
+
     if (langCode === 'en') {
       preferred =
-        voices.find((v) => v.lang && v.lang.toLowerCase() === 'en-ph') ||
+        byName(/Jenny|Aria|Emma|Ava|Guy|Natural/i) &&
+        voices.find((v) => v.lang && /^en-(us|gb|au)/i.test(v.lang) && /Jenny|Aria|Emma|Ava|Natural|Google US English|Microsoft/i.test(v.name || '')) ||
         voices.find((v) => v.lang && v.lang.toLowerCase() === 'en-us') ||
+        voices.find((v) => v.lang && /^en-(gb|au|ca)/i.test(v.lang)) ||
         voices.find((v) => v.lang && v.lang.toLowerCase().startsWith('en')) ||
         voices.find((v) => v.default) ||
         voices[0];
@@ -365,6 +583,7 @@
       preferred =
         voices.find((v) => v.lang && ['fil-ph', 'tl-ph'].includes(v.lang.toLowerCase())) ||
         voices.find((v) => v.lang && /^(fil|tl)/i.test(v.lang)) ||
+        byName(/Blessica|Angelo|Filipino|Tagalog/i) ||
         voices.find((v) => v.lang && v.lang.toLowerCase() === 'en-ph') ||
         voices.find((v) => v.lang && v.lang.toLowerCase() === 'en-us') ||
         voices.find((v) => v.lang && v.lang.toLowerCase().startsWith('en')) ||
@@ -396,6 +615,7 @@
 
   function finishSpeakingState() {
     clearSpeechTimers();
+    releaseActiveAudio();
     if (activeSpeakButton) {
       setSpeakButtonState(activeSpeakButton, false);
       activeSpeakButton = null;
@@ -404,31 +624,23 @@
     updateVoiceBar();
   }
 
-  function speakText(plainText, langCode, sourceBtn = null, forceEnglishFallback = false, fromManualRetry = false) {
-    if (!plainText || !plainText.trim()) return;
-
+  function speakWithBrowserSynthesis(plainText, langCode, sourceBtn = null, forceEnglishFallback = false, fromManualRetry = false, expectedRunId = null) {
     if (!hasSpeechSynthesis) {
+      finishSpeakingState();
       notifyTtsIssueOnce('unsupported');
       return;
     }
 
-    // If clicking Listen on the currently speaking message, toggle stop cleanly
-    if (sourceBtn && isSpeaking && activeSpeakButton === sourceBtn) {
-      stopSpeaking();
-      return;
-    }
+    const runId = expectedRunId !== null ? expectedRunId : ++activeSpeechRunId;
+    if (runId !== activeSpeechRunId) return;
 
     const wasActive = window.speechSynthesis.speaking || window.speechSynthesis.pending;
     clearSpeechTimers();
-    activeSpeechRunId++;
-    const runId = activeSpeechRunId;
-
-    if (activeSpeakButton && activeSpeakButton !== sourceBtn) {
-      setSpeakButtonState(activeSpeakButton, false);
-    }
     activeSpeakButton = sourceBtn;
 
-    const chunks = splitSpeechChunks(plainText);
+    const effectiveLang = forceEnglishFallback ? 'en' : (langCode || 'tl');
+    activeSpeakingLang = effectiveLang;
+    const chunks = splitSpeechChunks(plainText, effectiveLang);
     if (chunks.length === 0) {
       finishSpeakingState();
       return;
@@ -450,7 +662,6 @@
         return;
       }
 
-      const effectiveLang = forceEnglishFallback ? 'en' : (langCode || 'tl');
       const selection = pickPreferredVoice(voices, effectiveLang);
       let chunkIdx = 0;
 
@@ -483,7 +694,6 @@
         clearTimeout(speechWatchdogTimer);
         speechWatchdogTimer = setTimeout(() => {
           if (runId !== activeSpeechRunId || started) return;
-          // Some Linux / WebView builds remain stuck in pending with 0 audio and no error event
           try {
             window.speechSynthesis.cancel();
           } catch (e) {}
@@ -516,9 +726,8 @@
           if (errCode === 'interrupted' || errCode === 'canceled') {
             return;
           }
-          // Fallback cleanly from fil-PH to en-US if language pack isn't installed on device
           if (!forceEnglishFallback && (errCode === 'language-unavailable' || errCode === 'voice-unavailable')) {
-            speakText(plainText, 'en', sourceBtn, true, true);
+            speakWithBrowserSynthesis(plainText, 'en', sourceBtn, true, true, runId);
             return;
           }
           finishSpeakingState();
@@ -545,6 +754,131 @@
     } else {
       startPlayback(false);
     }
+  }
+
+  async function speakText(plainText, langCode, sourceBtn = null) {
+    if (!plainText || !plainText.trim()) return;
+
+    // If clicking Listen/Stop on the currently speaking message, toggle stop cleanly
+    if (sourceBtn && isSpeaking && activeSpeakButton === sourceBtn) {
+      stopSpeaking();
+      return;
+    }
+
+    clearSpeechTimers();
+    releaseActiveAudio();
+    if (hasSpeechSynthesis) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch (e) {}
+    }
+
+    activeSpeechRunId++;
+    const runId = activeSpeechRunId;
+
+    if (activeSpeakButton && activeSpeakButton !== sourceBtn) {
+      setSpeakButtonState(activeSpeakButton, false);
+    }
+    activeSpeakButton = sourceBtn;
+
+    const resolvedLang = resolveSpokenLang(plainText, langCode);
+    activeSpeakingLang = resolvedLang;
+    if (sourceBtn) {
+      sourceBtn.dataset.speechLang = resolvedLang;
+    }
+
+    // Try crystal-clear Neural Edge TTS first (fil-PH-BlessicaNeural for Tagalog, en-US-JennyNeural for English)
+    if (ttsAudioEl) {
+      isSpeaking = true;
+      setSpeakButtonState(sourceBtn, 'loading');
+      updateVoiceBar();
+
+      const controller = new AbortController();
+      activeTtsAbortController = controller;
+      const timeoutId = setTimeout(() => {
+        try {
+          controller.abort();
+        } catch (e) {}
+      }, 14000);
+
+      try {
+        const csrfToken = getCsrfToken();
+        const res = await fetch(getTtsEndpoint(), {
+          method: 'POST',
+          credentials: 'same-origin',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            'X-CSRF-Token': csrfToken
+          },
+          body: JSON.stringify({
+            text: plainText,
+            lang: resolvedLang,
+            csrf_token: csrfToken
+          })
+        });
+        clearTimeout(timeoutId);
+
+        if (runId !== activeSpeechRunId) return;
+
+        const ctype = (res.headers.get('content-type') || '').toLowerCase();
+        if (res.ok && ctype.includes('audio/')) {
+          const headerLang = (res.headers.get('x-tts-lang') || '').toLowerCase();
+          if (headerLang === 'en' || headerLang === 'tl') {
+            activeSpeakingLang = headerLang;
+            if (sourceBtn) sourceBtn.dataset.speechLang = headerLang;
+          }
+
+          const blob = await res.blob();
+          if (runId !== activeSpeechRunId) return;
+
+          if (blob && blob.size > 256) {
+            const blobUrl = URL.createObjectURL(blob);
+            activeAudioBlobUrl = blobUrl;
+            activeTtsAbortController = null;
+
+            ttsAudioEl.onended = () => {
+              if (runId !== activeSpeechRunId) return;
+              finishSpeakingState();
+            };
+            ttsAudioEl.onerror = () => {
+              if (runId !== activeSpeechRunId) return;
+              releaseActiveAudio();
+              speakWithBrowserSynthesis(plainText, activeSpeakingLang, sourceBtn, false, false, runId);
+            };
+
+            ttsAudioEl.muted = false;
+            ttsAudioEl.src = blobUrl;
+            setSpeakButtonState(sourceBtn, 'speaking');
+            updateVoiceBar();
+
+            try {
+              await ttsAudioEl.play();
+              return;
+            } catch (playErr) {
+              if (runId !== activeSpeechRunId) return;
+              if (playErr && playErr.name === 'NotAllowedError') {
+                finishSpeakingState();
+                notifyTtsIssueOnce('not-allowed');
+                return;
+              }
+              releaseActiveAudio();
+            }
+          }
+        }
+      } catch (fetchErr) {
+        clearTimeout(timeoutId);
+        if (runId !== activeSpeechRunId) return;
+      } finally {
+        if (activeTtsAbortController === controller) {
+          activeTtsAbortController = null;
+        }
+      }
+    }
+
+    if (runId !== activeSpeechRunId) return;
+    // Graceful fallback to browser SpeechSynthesis (offline / no python edge-tts)
+    speakWithBrowserSynthesis(plainText, resolvedLang, sourceBtn, false, false, runId);
   }
 
   function stopSpeaking() {
@@ -575,17 +909,18 @@
     updateVoiceBar();
   }
 
-  function attachSpeakButton(bubbleDiv, plainText, langCode) {
-    if (!plainText || !plainText.trim()) return;
+  function attachSpeakButton(bubbleDiv, speechText, langCode) {
+    if (!speechText || !speechText.trim()) return;
     const footer = document.createElement('div');
     footer.className = 'ai-msg-tools';
     const speakBtn = document.createElement('button');
     speakBtn.type = 'button';
     speakBtn.className = 'ai-msg-speak-btn';
+    speakBtn.dataset.speechLang = detectClientSpeechLanguage(speechText, langCode || 'tl');
     setSpeakButtonState(speakBtn, false);
     speakBtn.addEventListener('click', () => {
       speechUnlocked = true;
-      speakText(plainText, langCode, speakBtn);
+      speakText(speechText, langCode, speakBtn);
     });
     footer.appendChild(speakBtn);
     bubbleDiv.appendChild(footer);
@@ -729,10 +1064,13 @@
     let rawStreamText = '';
     let finalized = false;
 
-    const finalizeReply = (fullHtml, plainText, langCode, isWarning = false) => {
+    const finalizeReply = (fullHtml, plainText, langCode, isWarning = false, speechTextOverride = '') => {
       if (finalized) return;
       finalized = true;
       removeAITyping();
+
+      const resolvedSpeechText = (speechTextOverride || plainText || '').trim();
+      const detectedReplyLang = detectClientSpeechLanguage(resolvedSpeechText, langCode || 'tl');
 
       let targetBubble = null;
       if (streamBubble) {
@@ -746,11 +1084,11 @@
           `;
         } else {
           streamBubble.innerHTML = fullHtml;
-          attachSpeakButton(streamBubble, plainText, langCode);
+          attachSpeakButton(streamBubble, resolvedSpeechText, detectedReplyLang);
         }
         targetBubble = streamBubble;
       } else {
-        targetBubble = appendMessageElement(fullHtml, false, isWarning, plainText, langCode);
+        targetBubble = appendMessageElement(fullHtml, false, isWarning, resolvedSpeechText, detectedReplyLang);
       }
 
       scrollChatToBottom(true);
@@ -759,15 +1097,16 @@
         conversationTurns.push({
           role: 'assistant',
           html: fullHtml,
-          plain: plainText,
-          text: plainText,
-          lang: langCode
+          plain: plainText || resolvedSpeechText,
+          speech: resolvedSpeechText,
+          text: plainText || resolvedSpeechText,
+          lang: detectedReplyLang
         });
         saveConversation();
 
-        if ((voiceReplyEnabled || lastInputWasVoice) && plainText) {
+        if ((voiceReplyEnabled || lastInputWasVoice) && resolvedSpeechText) {
           const speakBtn = targetBubble ? targetBubble.querySelector('.ai-msg-speak-btn') : null;
-          speakText(plainText, langCode, speakBtn);
+          speakText(resolvedSpeechText, detectedReplyLang, speakBtn);
         }
       }
     };
@@ -851,7 +1190,8 @@
               } else if (currentEvent === 'done') {
                 const finalHtml = payload.full_html || renderStreamingMarkdown(rawStreamText);
                 const plainText = payload.plain_text || rawStreamText;
-                finalizeReply(finalHtml, plainText, payload.lang || detectedLang, false);
+                const speechText = payload.speech_text || plainText;
+                finalizeReply(finalHtml, plainText, payload.lang || detectedLang, false, speechText);
               }
             } else if (line === '') {
               currentEvent = 'message';
@@ -879,7 +1219,8 @@
           data.response || 'Paumanhin, walang naibalik na tugon. Maaari mong subukan muli.',
           data.plain_text || '',
           data.lang || 'tl',
-          isWarn
+          isWarn,
+          data.speech_text || data.plain_text || ''
         );
       }
     } catch (err) {
@@ -928,7 +1269,7 @@
   }
 
   function toggleVoiceReply() {
-    if (!hasSpeechSynthesis) {
+    if (!hasSpeechSynthesis && !hasHtmlAudio) {
       notifyTtsIssueOnce('unsupported');
       return;
     }
@@ -937,15 +1278,28 @@
     localStorage.setItem(VOICE_REPLY_KEY, voiceReplyEnabled ? '1' : '0');
     if (!voiceReplyEnabled) {
       stopSpeaking();
-    } else if (refreshVoices().length === 0) {
-      setHeaderStatus('online', 'Voice Reply ON (checking voices...)');
     }
     updateVoiceReplyToggleUI();
   }
 
+  function refreshAllSpeakButtonLabels() {
+    document.querySelectorAll('#aiMessages .ai-msg-speak-btn').forEach((btn) => {
+      if (!btn.classList.contains('is-speaking')) {
+        setSpeakButtonState(btn, false);
+      }
+    });
+  }
+
   function toggleVoiceLang() {
-    voiceLang = voiceLang === 'fil-PH' ? 'en-US' : 'fil-PH';
-    localStorage.setItem(VOICE_LANG_KEY, voiceLang);
+    if (voiceMode === 'auto') {
+      voiceMode = 'fil-PH';
+    } else if (voiceMode === 'fil-PH') {
+      voiceMode = 'en-US';
+    } else {
+      voiceMode = 'auto';
+    }
+    localStorage.setItem(VOICE_MODE_KEY, voiceMode);
+    refreshAllSpeakButtonLabels();
     if (isListening) {
       stopListening({ cancelSend: true });
       setTimeout(() => startVoiceInput(), 200);
@@ -998,7 +1352,7 @@
     try {
       const rec = new SpeechRecognitionCtor();
       recognition = rec;
-      rec.lang = voiceLang;
+      rec.lang = voiceMode === 'en-US' ? 'en-US' : 'fil-PH';
       rec.interimResults = true;
       rec.continuous = false;
       rec.maxAlternatives = 1;
@@ -1040,11 +1394,11 @@
         }
 
         // Automatically fallback once from fil-PH to en-US if device lacks Filipino recognition pack
-        if (errCode === 'language-not-supported' && voiceLang === 'fil-PH' && !retriedEnglishFallback) {
+        if (errCode === 'language-not-supported' && voiceMode !== 'en-US' && !retriedEnglishFallback) {
           hadError = true;
           isListening = false;
-          voiceLang = 'en-US';
-          localStorage.setItem(VOICE_LANG_KEY, voiceLang);
+          voiceMode = 'en-US';
+          localStorage.setItem(VOICE_MODE_KEY, voiceMode);
           updateVoiceBar();
           appendMessageElement(
             'Walang <code>fil-PH</code> voice recognition pack sa device na ito — awtomatikong inilipat sa <strong>EN (en-US)</strong> at sinusubukan muli.',
@@ -1155,6 +1509,34 @@
     }
   }
 
+  function ensureInitialGreetingSpeakButton() {
+    const greetingBubble = document.querySelector('#aiMessages .ai-msg.bot[data-initial-greeting="1"] .ai-msg-bubble');
+    if (!greetingBubble || greetingBubble.querySelector('.ai-msg-tools')) return;
+    const cfg = getConfig();
+    const guestName = (cfg.userName || '').trim();
+    const greetingSpeech = cfg.isLoggedIn && guestName
+      ? `Kumusta, ${guestName}! Ako si Marvi, ang opisyal na AI concierge ng Marvelous Hotel website. Tanungin mo ako tungkol sa rooms, rates, promos, KYC verification, booking, GCash o Maya payment, o password reset.`
+      : 'Kumusta! Hello! Ako si Marvi, ang opisyal na AI concierge ng Marvelous Hotel website. Matutulungan kita sa mga kwarto, presyo, promos, paano mag-book, GCash o Maya payment, at lokasyon.';
+    const chipsContainer = greetingBubble.querySelector('.ai-chips-container');
+    const footer = document.createElement('div');
+    footer.className = 'ai-msg-tools';
+    const speakBtn = document.createElement('button');
+    speakBtn.type = 'button';
+    speakBtn.className = 'ai-msg-speak-btn';
+    speakBtn.dataset.speechLang = 'tl';
+    setSpeakButtonState(speakBtn, false);
+    speakBtn.addEventListener('click', () => {
+      speechUnlocked = true;
+      speakText(greetingSpeech, 'tl', speakBtn);
+    });
+    footer.appendChild(speakBtn);
+    if (chipsContainer) {
+      greetingBubble.insertBefore(footer, chipsContainer);
+    } else {
+      greetingBubble.appendChild(footer);
+    }
+  }
+
   async function resetAIChat() {
     if (isStreaming && activeAbortController) {
       activeAbortController.abort();
@@ -1171,8 +1553,10 @@
       const greeting = container.querySelector('.ai-msg.bot[data-initial-greeting="1"]') || container.querySelector('.ai-msg.bot');
       if (greeting) {
         const clone = greeting.cloneNode(true);
+        clone.querySelector('.ai-msg-tools')?.remove();
         container.innerHTML = '';
         container.appendChild(clone);
+        ensureInitialGreetingSpeakButton();
       }
     }
     const input = document.getElementById('aiInput');
@@ -1213,6 +1597,7 @@
     updateVoiceLangUI();
     updateMicButtonUI();
     updateVoiceReplyToggleUI();
+    ensureInitialGreetingSpeakButton();
     loadSavedConversation();
 
     if (window.visualViewport) {

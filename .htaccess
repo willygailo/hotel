@@ -20,7 +20,7 @@ ServerSignature Off
     # 2. Backend non-HTML utility & AI endpoints
     RewriteRule ^serve-file\.php$ backend/endpoints/serve-file.php [L,QSA]
     RewriteRule ^auth/(check-name|check-reset-status|logout)\.php$ backend/endpoints/$1.php [L,QSA]
-    RewriteRule ^ai/(chatbot|staff-assistant|admin-insights)\.php$ backend/ai/$1.php [L,QSA]
+    RewriteRule ^ai/(chatbot|tts|staff-assistant|admin-insights)\.php$ backend/ai/$1.php [L,QSA]
 
     # 3. Frontend Portal directories (user/, staff/, admin/, auth/)
     RewriteRule ^admin/?$ frontend/admin/login.php [L,QSA]

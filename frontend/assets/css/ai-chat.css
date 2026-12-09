@@ -688,6 +688,11 @@
   border-color: rgba(125, 211, 252, 0.38);
 }
 
+.ai-voice-lang-header-btn.is-auto {
+  color: #6ee7b7;
+  border-color: rgba(110, 231, 183, 0.38);
+}
+
 .ai-chat-btn-action.is-unsupported,
 .ai-chat-mic.is-unsupported {
   opacity: 0.55;

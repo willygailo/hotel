@@ -9,6 +9,7 @@ $activeUserName = $_SESSION['user_name'] ?? '';
 $activeUserId = currentUserId() ?: 0;
 $isUserLoggedIn = isLoggedIn();
 $aiEndpoint = SITE_URL . '/ai/chatbot.php';
+$ttsEndpoint = SITE_URL . '/ai/tts.php';
 ?>
 <?php
 $aiCssVer = @filemtime(__DIR__ . '/../assets/css/ai-chat.css') ?: '1';
@@ -37,8 +38,8 @@ if (empty($GLOBALS['mh_ai_chat_css_loaded'])): ?>
         </div>
       </div>
       <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
-        <button type="button" class="ai-voice-lang-header-btn" id="aiVoiceLangQuickBtn" onclick="toggleVoiceLang()" title="Switch Voice Language (PH: Tagalog / EN: English)" aria-label="Switch voice language">
-          PH
+        <button type="button" class="ai-voice-lang-header-btn" id="aiVoiceLangQuickBtn" onclick="toggleVoiceLang()" title="Voice Mode: Auto-Detect (Tagalog / English)" aria-label="Switch voice language mode">
+          AUTO
         </button>
         <button type="button" class="ai-chat-btn-action" id="aiVoiceReplyToggle" onclick="toggleVoiceReply()" title="Toggle AI Voice Reply (Speak Back)" aria-label="Toggle voice reply" aria-pressed="false">
           <i class="fa-solid fa-volume-xmark" id="aiVoiceReplyIcon"></i>
@@ -59,7 +60,7 @@ if (empty($GLOBALS['mh_ai_chat_css_loaded'])): ?>
         <span id="aiVoiceBarText">Listening...</span>
       </div>
       <div class="ai-voice-bar-right">
-        <button type="button" class="ai-voice-lang-pill" id="aiVoiceLangBtn" onclick="toggleVoiceLang()" title="Switch speech language">PH</button>
+        <button type="button" class="ai-voice-lang-pill" id="aiVoiceLangBtn" onclick="toggleVoiceLang()" title="Switch voice language mode">AUTO</button>
         <button type="button" class="ai-voice-stop-pill" onclick="stopMarviVoiceAll()" title="Stop">
           <i class="fa-solid fa-stop"></i> Stop
         </button>
@@ -139,11 +140,12 @@ if (empty($GLOBALS['mh_ai_chat_css_loaded'])): ?>
 
 <script>
 window.HOTEL_AI_CONFIG = <?= json_encode([
-    'endpoint'   => $aiEndpoint,
-    'csrfToken'  => $csrfToken,
-    'isLoggedIn' => $isUserLoggedIn,
-    'userId'     => $activeUserId,
-    'userName'   => $activeUserName,
+    'endpoint'    => $aiEndpoint,
+    'ttsEndpoint' => $ttsEndpoint,
+    'csrfToken'   => $csrfToken,
+    'isLoggedIn'  => $isUserLoggedIn,
+    'userId'      => $activeUserId,
+    'userName'    => $activeUserName,
 ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
 </script>
 <!-- AI Chatbot Client Script -->

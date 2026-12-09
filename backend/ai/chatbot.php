@@ -574,6 +574,8 @@ if (function_exists('isOffTopicForWebsite') && isOffTopicForWebsite($message, $h
     );
     $fullRefusalHtml = $refusalHtml . $refusalActions['buttons_html'];
     $plainRefusal = aiPlainTextForSpeech($refusalHtml);
+    $speechLang = detectSpeechLanguage($plainRefusal, $lang);
+    $speechRefusal = formatAiSpeechScript($refusalHtml, $speechLang);
 
     if (isDbAvailable()) {
         try {
@@ -587,24 +589,26 @@ if (function_exists('isOffTopicForWebsite') && isOffTopicForWebsite($message, $h
     if ($wantsStream) {
         releaseSessionLock();
         startSseStreamHeaders();
-        emitSseEvent('meta', ['lang' => $lang, 'stream' => true]);
+        emitSseEvent('meta', ['lang' => $speechLang, 'stream' => true]);
         emitSseEvent('done', [
-            'full_html'  => $fullRefusalHtml,
-            'plain_text' => $plainRefusal,
-            'source'     => 'off_topic_refused',
-            'lang'       => $lang,
-            'model'      => null,
-            'latency_ms' => 0,
+            'full_html'   => $fullRefusalHtml,
+            'plain_text'  => $plainRefusal,
+            'speech_text' => $speechRefusal,
+            'source'      => 'off_topic_refused',
+            'lang'        => $speechLang,
+            'model'       => null,
+            'latency_ms'  => 0,
         ]);
     } else {
         header('Content-Type: application/json; charset=utf-8');
         echo json_encode([
-            'status'     => 'success',
-            'is_alert'   => false,
-            'response'   => $fullRefusalHtml,
-            'plain_text' => $plainRefusal,
-            'source'     => 'off_topic_refused',
-            'lang'       => $lang,
+            'status'      => 'success',
+            'is_alert'    => false,
+            'response'    => $fullRefusalHtml,
+            'plain_text'  => $plainRefusal,
+            'speech_text' => $speechRefusal,
+            'source'      => 'off_topic_refused',
+            'lang'        => $speechLang,
         ]);
     }
     exit;
@@ -854,6 +858,8 @@ if ($wantsStream) {
         $actions = resolveAiActionsHtml($parsed, $message, $cleanMarkdown, $history, $lang, $isLoggedIn, $detectedBudget);
         $fullHtml = $sanitizedHtml . $actions['cards_html'] . $actions['buttons_html'];
         $plainForSpeech = aiPlainTextForSpeech($cleanMarkdown);
+        $speechLang = detectSpeechLanguage($plainForSpeech, $lang);
+        $speechText = formatAiSpeechScript($cleanMarkdown, $speechLang);
         $intent = ($detectedBudget !== null && !empty($actions['cards_html'])) ? 'budget_recommend_ai' : 'ai_live';
     } else {
         // Live AI disabled or unreachable -> seamless local fallback over SSE
@@ -867,13 +873,15 @@ if ($wantsStream) {
         $actions = resolveAiActionsHtml($parsed, $message, strip_tags($fb['html']), $history, $lang, $isLoggedIn, $detectedBudget);
         $fullHtml = $fb['html'] . $actions['cards_html'] . $actions['buttons_html'];
         $plainForSpeech = aiPlainTextForSpeech($fb['html']);
+        $speechLang = detectSpeechLanguage($plainForSpeech, $lang);
+        $speechText = formatAiSpeechScript($fb['html'], $speechLang);
         $intent = $fb['intent'];
     }
 
     // Persist multi-turn conversation memory cleanly
     $history[] = ['role' => 'user', 'content' => $message];
     $history[] = ['role' => 'assistant', 'content' => $plainForSpeech];
-    saveAiChatSessionTurn($sessId, $history, $lang);
+    saveAiChatSessionTurn($sessId, $history, $speechLang);
 
     // Log to ai_logs safely
     if (isDbAvailable()) {
@@ -887,12 +895,13 @@ if ($wantsStream) {
 
     $meta = getNvidiaLastMeta();
     emitSseEvent('done', [
-        'full_html'  => $fullHtml,
-        'plain_text' => $plainForSpeech,
-        'source'     => $intent,
-        'lang'       => $lang,
-        'model'      => $meta['model'] ?? null,
-        'latency_ms' => $meta['latency_ms'] ?? null,
+        'full_html'   => $fullHtml,
+        'plain_text'  => $plainForSpeech,
+        'speech_text' => $speechText,
+        'source'      => $intent,
+        'lang'        => $speechLang,
+        'model'       => $meta['model'] ?? null,
+        'latency_ms'  => $meta['latency_ms'] ?? null,
     ]);
     exit;
 }
@@ -912,6 +921,8 @@ if ($rawReply !== null && $rawReply !== '') {
     $actions = resolveAiActionsHtml($parsed, $message, $cleanMarkdown, $history, $lang, $isLoggedIn, $detectedBudget);
     $aiResponse = $sanitizedHtml . $actions['cards_html'] . $actions['buttons_html'];
     $plainForSpeech = aiPlainTextForSpeech($cleanMarkdown);
+    $speechLang = detectSpeechLanguage($plainForSpeech, $lang);
+    $speechText = formatAiSpeechScript($cleanMarkdown, $speechLang);
     $intent = ($detectedBudget !== null && !empty($actions['cards_html'])) ? 'budget_recommend_ai' : 'ai_live';
 } else {
     $fb = buildLocalFallbackReply($message, $lowerMsg, $lang, $userId, $history, $detectedBudget);
@@ -924,12 +935,14 @@ if ($rawReply !== null && $rawReply !== '') {
     $actions = resolveAiActionsHtml($parsed, $message, strip_tags($fb['html']), $history, $lang, $isLoggedIn, $detectedBudget);
     $aiResponse = $fb['html'] . $actions['cards_html'] . $actions['buttons_html'];
     $plainForSpeech = aiPlainTextForSpeech($fb['html']);
+    $speechLang = detectSpeechLanguage($plainForSpeech, $lang);
+    $speechText = formatAiSpeechScript($fb['html'], $speechLang);
     $intent = $fb['intent'];
 }
 
 $history[] = ['role' => 'user', 'content' => $message];
 $history[] = ['role' => 'assistant', 'content' => $plainForSpeech];
-saveAiChatSessionTurn($sessId, $history, $lang);
+saveAiChatSessionTurn($sessId, $history, $speechLang);
 
 if (isDbAvailable()) {
     try {
@@ -942,12 +955,13 @@ if (isDbAvailable()) {
 
 $meta = getNvidiaLastMeta();
 echo json_encode([
-    'status'     => 'success',
-    'is_alert'   => false,
-    'response'   => $aiResponse,
-    'plain_text' => $plainForSpeech,
-    'source'     => $intent,
-    'lang'       => $lang,
-    'model'      => $meta['model'] ?? null,
-    'latency_ms' => $meta['latency_ms'] ?? null,
+    'status'      => 'success',
+    'is_alert'    => false,
+    'response'    => $aiResponse,
+    'plain_text'  => $plainForSpeech,
+    'speech_text' => $speechText,
+    'source'      => $intent,
+    'lang'        => $speechLang,
+    'model'       => $meta['model'] ?? null,
+    'latency_ms'  => $meta['latency_ms'] ?? null,
 ]);

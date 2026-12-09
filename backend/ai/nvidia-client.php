@@ -16,44 +16,146 @@ if (!defined('NVIDIA_DEFAULT_MODEL')) {
 
 if (!function_exists('detectMessageLanguage')) {
     /**
-     * Accurately detects whether a message is in English or Tagalog/Filipino.
-     * Returns 'tl' for Tagalog/Taglish, 'en' for English.
+     * Accurately detects whether text is in English ('en') or Tagalog/Filipino/Taglish ('tl').
+     * Avoids false positives on shared spellings like English "at" or modal "May I...".
      */
-    function detectMessageLanguage(string $message): string {
-        $clean = mb_strtolower(trim($message), 'UTF-8');
-        $clean = preg_replace('/[^\p{L}\p{N}\s]/u', ' ', $clean);
-        $words = array_filter(explode(' ', $clean));
-        if (empty($words)) return 'en';
+    function detectMessageLanguage(string $message, string $defaultLang = 'en'): string {
+        $rawLower = mb_strtolower(trim($message), 'UTF-8');
+        if ($rawLower === '') {
+            return $defaultLang === 'tl' ? 'tl' : 'en';
+        }
 
-        $tagalogMarkers = [
-            'ang', 'mga', 'ng', 'sa', 'at', 'ay', 'na', 'pa', 'po', 'opo', 'ho', 'oho',
-            'ba', 'ko', 'mo', 'ka', 'niya', 'nila', 'kami', 'tayo', 'kayo', 'natin', 'namin',
-            'ano', 'anong', 'paano', 'pano', 'magkano', 'kano', 'saan', 'san', 'kailan', 'kelan',
-            'sino', 'bakit', 'meron', 'mayroon', 'may', 'wala', 'walang', 'merong',
-            'pwede', 'pede', 'maaari', 'maari', 'dapat', 'gusto', 'nais', 'kailangan',
-            'kwarto', 'kuwarto', 'oras', 'bayad', 'magbayad', 'bayaran', 'araw', 'gabi',
-            'tanghali', 'umaga', 'hapon', 'salamat', 'kamusta', 'kumusta', 'tulong',
-            'rekomenda', 'mura', 'murang', 'mahal', 'tulugan', 'gamit', 'dito', 'doon', 'dyan',
-            'ninyo', 'inyo', 'aming', 'atin', 'nandito', 'nasaan', 'tumatanggap', 'subalit',
-            'pero', 'habang', 'kapag', 'kung', 'tapos', 'tsaka', 'kasi', 'kase', 'naman', 'nga',
-            'punta', 'ipunta', 'dalhin', 'muba', 'sige', 'oo', 'hindi', 'yun', 'iyon', 'yan'
+        $tagalogScore = 0;
+        $englishScore = 0;
+
+        // Strong hyphenated Taglish verb prefixes (e.g., mag-book, i-scan, i-upload, ma-verify, pa-book, nagbo-book)
+        if (preg_match_all('/\b(?:mag|nag|pag|pa|ma|na|maka|naka|paki|ipa|i)-[a-z]{2,}\b/u', $rawLower, $hm)) {
+            $tagalogScore += count($hm[0]) * 4;
+        }
+        if (preg_match('/\bpang-?gabi\b|\bmag-?asawa\b|\baraw-araw\b/u', $rawLower)) {
+            $tagalogScore += 4;
+        }
+
+        $clean = preg_replace('/[^\p{L}\p{N}\s]/u', ' ', $rawLower);
+        $words = array_values(array_filter(explode(' ', (string)$clean), static fn($w) => $w !== ''));
+        if (empty($words)) {
+            return $defaultLang === 'tl' ? 'tl' : 'en';
+        }
+
+        // High-confidence polite & core Filipino markers
+        $strongTagalog = [
+            'po' => 4, 'opo' => 4, 'ho' => 3, 'oho' => 3,
+            'kumusta' => 4, 'kamusta' => 4, 'salamat' => 4, 'paumanhin' => 4, 'mangyaring' => 4,
+            'ang' => 3, 'mga' => 4, 'ng' => 3, 'nang' => 3, 'sa' => 2, 'ay' => 3, 'ba' => 3,
+            'ko' => 3, 'mo' => 3, 'ka' => 3, 'ako' => 3, 'ikaw' => 3, 'siya' => 3, 'niya' => 3,
+            'nila' => 3, 'kami' => 3, 'tayo' => 3, 'kayo' => 3, 'natin' => 3, 'namin' => 3,
+            'ito' => 3, 'iyan' => 3, 'iyon' => 3, 'yan' => 3, 'yun' => 3, 'yung' => 3, 'ung' => 3,
+            'eto' => 3, 'heto' => 3, 'dito' => 3, 'doon' => 3, 'dyan' => 3, 'diyan' => 3,
+            'ano' => 3, 'anong' => 3, 'alin' => 3, 'ilan' => 3, 'ilang' => 3,
+            'paano' => 4, 'pano' => 4, 'magkano' => 4, 'kano' => 3,
+            'saan' => 4, 'san' => 2, 'nasaan' => 4, 'kailan' => 4, 'kelan' => 4,
+            'sino' => 3, 'kanino' => 3, 'bakit' => 4,
+            'meron' => 4, 'mayroon' => 4, 'merong' => 4, 'wala' => 3, 'walang' => 4,
+            'pwede' => 4, 'puwede' => 4, 'pede' => 4, 'maaari' => 4, 'maari' => 4,
+            'dapat' => 3, 'gusto' => 3, 'nais' => 3, 'kailangan' => 3, 'kinakailangan' => 4,
+            'kwarto' => 4, 'kuwarto' => 4, 'presyo' => 3, 'badyet' => 4, 'halaga' => 3, 'halagang' => 4,
+            'sukli' => 3, 'bakante' => 4, 'bakanteng' => 4, 'puno' => 2, 'oras' => 3,
+            'bayad' => 3, 'magbayad' => 4, 'bayaran' => 4, 'resibo' => 3,
+            'araw' => 3, 'gabi' => 3, 'tanghali' => 3, 'umaga' => 3, 'hapon' => 3,
+            'bukas' => 3, 'ngayon' => 3, 'kahapon' => 3, 'mamaya' => 3, 'kanina' => 3,
+            'tulong' => 3, 'tulungan' => 3, 'rekomenda' => 3, 'inirerekomenda' => 4,
+            'maganda' => 3, 'magandang' => 4, 'gandang' => 3,
+            'mura' => 3, 'murang' => 4, 'pinakamura' => 4, 'pinakamurang' => 4, 'mahal' => 3,
+            'tulugan' => 3, 'gamit' => 2, 'gamitin' => 3,
+            'ninyo' => 3, 'inyo' => 3, 'inyong' => 3, 'aming' => 3, 'atin' => 3, 'ating' => 3, 'iyong' => 3,
+            'tumatanggap' => 4, 'subalit' => 3, 'pero' => 3, 'habang' => 3, 'kapag' => 3, 'kung' => 3,
+            'tapos' => 3, 'tsaka' => 3, 'kasi' => 3, 'kase' => 3, 'naman' => 3, 'nga' => 3,
+            'lang' => 3, 'lamang' => 3, 'din' => 2, 'rin' => 2, 'daw' => 2, 'raw' => 2,
+            'pala' => 2, 'muna' => 3, 'ulit' => 3, 'uli' => 2, 'agad' => 3, 'lahat' => 3,
+            'bawat' => 3, 'kada' => 3, 'iba' => 3, 'ibang' => 3,
+            'punta' => 3, 'ipunta' => 4, 'pumunta' => 4, 'dalhin' => 3, 'sige' => 3,
+            'oo' => 3, 'hindi' => 4, 'di' => 2, 'huwag' => 3, 'wag' => 3,
+            'tungkol' => 3, 'para' => 2, 'hanggang' => 3, 'mula' => 3, 'bilang' => 2,
+            'kopyahin' => 3, 'piliin' => 3, 'ilagay' => 3, 'pindutin' => 3, 'makikita' => 3,
+            'narito' => 4, 'bisita' => 3, 'katao' => 3, 'tao' => 2, 'pamilya' => 3, 'barkada' => 3,
+            'boses' => 3, 'tanong' => 3, 'tanungin' => 3, 'sagot' => 3, 'masasagot' => 3,
+            'na' => 1, 'pa' => 1, 'maka' => 2, 'naka' => 2,
         ];
 
-        $tagalogCount = 0;
-        foreach ($words as $word) {
-            if (in_array($word, $tagalogMarkers, true)) {
-                $tagalogCount++;
+        $englishMarkers = [
+            'the' => 2, 'is' => 2, 'are' => 2, 'was' => 2, 'were' => 2, 'am' => 2, 'be' => 2, 'been' => 2,
+            'do' => 2, 'does' => 2, 'did' => 2, 'can' => 2, 'could' => 2, 'would' => 2, 'should' => 2,
+            'will' => 2, 'shall' => 2, 'have' => 2, 'has' => 2, 'had' => 2,
+            'what' => 3, 'how' => 3, 'where' => 3, 'when' => 3, 'why' => 3, 'who' => 3, 'which' => 3,
+            'please' => 2, 'thank' => 2, 'thanks' => 2, 'hello' => 2, 'welcome' => 1,
+            'your' => 2, 'you' => 2, 'our' => 2, 'we' => 2, 'my' => 2, 'me' => 2, 'their' => 2, 'they' => 2, 'i' => 2,
+            'this' => 2, 'that' => 2, 'these' => 2, 'those' => 2, 'here' => 2, 'there' => 2,
+            'with' => 2, 'from' => 2, 'about' => 2, 'into' => 2, 'before' => 2, 'after' => 2,
+            'between' => 2, 'without' => 2, 'under' => 2, 'through' => 2, 'during' => 2,
+            'for' => 2, 'and' => 2, 'or' => 2, 'not' => 2, 'but' => 2, 'if' => 2, 'only' => 1,
+            'much' => 2, 'many' => 2, 'any' => 2, 'some' => 2, 'all' => 1, 'each' => 2, 'per' => 2,
+            'available' => 1, 'strictly' => 2, 'directly' => 2, 'currently' => 2, 'promptly' => 2,
+            'nights' => 1, 'rooms' => 1, 'guests' => 2, 'details' => 1, 'recommend' => 1,
+        ];
+
+        $wordCount = count($words);
+        foreach ($words as $idx => $word) {
+            if (isset($strongTagalog[$word])) {
+                $tagalogScore += $strongTagalog[$word];
+            } elseif (isset($englishMarkers[$word])) {
+                $englishScore += $englishMarkers[$word];
             }
-        }
-        if ($tagalogCount === 0) {
-            foreach ($words as $word) {
-                if (preg_match('/^(mag|nag|pag|um|makapag|napaka|pinaka)/i', $word) && strlen($word) > 4) {
-                    $tagalogCount++;
+
+            // Disambiguate "may": English ("May I...", "may be", "May 15") vs Filipino ("may promo", "may kwarto")
+            if ($word === 'may') {
+                $nextWord = $words[$idx + 1] ?? '';
+                if (in_array($nextWord, ['i', 'we', 'be', 'have', 'not', 'also', 'need', 'take'], true) || preg_match('/^\d+$/', $nextWord)) {
+                    $englishScore += 2;
+                } elseif ($idx === 0 && $nextWord !== '') {
+                    $tagalogScore += 2;
                 }
+            }
+
+            // Filipino morphological prefixes on words longer than 5 chars (excluding common English words like "manage", "number", "page", "magic")
+            if (strlen($word) >= 6 && !isset($englishMarkers[$word])
+                && !preg_match('/^(manage|manager|manual|margin|market|master|matter|maximum|member|memory|message|method|middle|minimum|minute|mobile|modern|modify|module|moment|monitor|monthly|morning|mother|motion|multiple|museum|musical|napkin|narrow|nation|native|natural|nature|nearby|nearly|normal|notice|notify|number|numeric|package|padding|paginat|palace|parent|parking|partial|partner|passage|passion|passive|password|patient|pattern|payment|paymaya|penalty|pending|people|percent|perfect|perform|perhaps|period|permit|person|picture|plastic|platform|pleasant|pocket|pointer|police|policy|popular|portion|portrait|position|positive|possible|postage|premium|prepare|present|preserve|primary|privacy|private|problem|proceed|process|produce|product|profile|program|project|promise|promote|prompt|proper|protect|provide|public|publish|purchase|purpose|umbrella|unable|unaware|unclear|undergo|unfair|uniform|unique|united|universal|unknown|unless|unlike|unlock|unpaid|unusual|update|upgrade|upload|urgent|useful|usually)$/i', $word)
+                && preg_match('/^(magpa|nagpa|pagpa|makapag|nakapag|napaka|pinaka|pakipa|ipapa|magka|nagka)/i', $word)
+            ) {
+                $tagalogScore += 3;
             }
         }
 
-        return ($tagalogCount > 0) ? 'tl' : 'en';
+        // Only count "at" as Tagalog conjunction ("and") when surrounded by or paired with other Tagalog signals
+        if ($tagalogScore >= 3 && in_array('at', $words, true)) {
+            $tagalogScore += 1;
+        }
+
+        // Taglish rule: even 1 unmistakable Filipino particle/question word ("po", "opo", "ba", "ano", "magkano", "paano", "ang", "mga", "kwarto", "yung") makes the utterance Tagalog/Taglish
+        if ($tagalogScore >= 3 && $tagalogScore >= ($englishScore * 0.45)) {
+            return 'tl';
+        }
+        if ($tagalogScore > $englishScore && $tagalogScore >= 2) {
+            return 'tl';
+        }
+        if ($englishScore > 0) {
+            return 'en';
+        }
+
+        return $defaultLang === 'tl' ? 'tl' : 'en';
+    }
+}
+
+if (!function_exists('detectSpeechLanguage')) {
+    /**
+     * Auto-detects the spoken language ('tl' vs 'en') directly from an AI reply's plain text
+     * so Tagalog/Taglish replies ALWAYS use the Filipino voice and English replies ALWAYS use the English voice.
+     */
+    function detectSpeechLanguage(string $spokenText, string $fallbackLang = 'tl'): string {
+        $trimmed = trim($spokenText);
+        if ($trimmed === '') {
+            return $fallbackLang === 'en' ? 'en' : 'tl';
+        }
+        return detectMessageLanguage($trimmed, $fallbackLang);
     }
 }
 

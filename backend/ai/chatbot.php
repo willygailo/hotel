@@ -206,43 +206,58 @@ function findRoomByContextText(string $text): ?array {
 }
 
 function getBestRoomForBudget(?float $budget): array {
-    $room = null;
-    $cheaperAlt = null;
+    $allRooms = [];
 
-    if ($budget !== null && isDbAvailable() && function_exists('dbRows')) {
+    if (isDbAvailable() && function_exists('dbRows')) {
         try {
-            $candidates = dbRows("
+            $allRooms = dbRows("
                 SELECT r.*, rt.name as type_name
                 FROM rooms r
                 JOIN room_types rt ON r.room_type_id = rt.id
                 WHERE r.status = 'available'
-                  AND r.price_per_night <= ?
                   AND r.id NOT IN (
                       SELECT room_id FROM bookings WHERE status IN ('pending', 'confirmed', 'checked_in')
                   )
-                ORDER BY r.price_per_night DESC
-            ", [$budget]);
-
-            if (!empty($candidates)) {
-                $room = $candidates[0];
-                if (count($candidates) > 1) {
-                    $cheaperAlt = end($candidates);
-                }
+                ORDER BY r.price_per_night ASC
+            ");
+            if (empty($allRooms)) {
+                $allRooms = dbRows("
+                    SELECT r.*, rt.name as type_name
+                    FROM rooms r
+                    JOIN room_types rt ON r.room_type_id = rt.id
+                    WHERE r.status != 'maintenance'
+                    ORDER BY r.price_per_night ASC
+                ");
             }
         } catch (\Throwable $e) {}
     }
 
-    if (!$room) {
-        $seeds = getFallbackSeedRooms();
-        if ($budget === null || $budget >= 800.0) {
-            $room = $seeds[3]; // Standard Hotel Room 101
-            $cheaperAlt = $seeds[0]; // Dormitory Room - Female Wing
-        } else {
-            $room = $seeds[0]; // Dormitory Room - Female Wing
+    if (empty($allRooms)) {
+        $allRooms = getFallbackSeedRooms();
+    }
+
+    $eval = evaluateBudgetRoomMatch($allRooms, $budget ?? 0.0, 1, 'any', 1);
+    $isShort = ($budget !== null && $budget > 0 && ($eval['status'] ?? '') === 'short_budget');
+    $best = $isShort
+        ? ($eval['cheapest_room'] ?? $eval['rooms'][0] ?? null)
+        : ($eval['ceiling_room'] ?? $eval['rooms'][0] ?? null);
+
+    $cheaperAlt = null;
+    if (!$isShort && !empty($eval['rooms']) && $best) {
+        $sortedAsc = $eval['rooms'];
+        usort($sortedAsc, static fn($a, $b) => (float)$a['price_per_night'] <=> (float)$b['price_per_night']);
+        if ((int)$sortedAsc[0]['id'] !== (int)$best['id']) {
+            $cheaperAlt = $sortedAsc[0];
         }
     }
 
-    return ['best' => $room, 'cheaper' => $cheaperAlt];
+    return [
+        'best'      => $best,
+        'cheaper'   => $cheaperAlt,
+        'is_short'  => $isShort,
+        'shortfall' => (float)($eval['shortfall'] ?? 0.0),
+        'next_tier' => $eval['next_tier_room'] ?? null,
+    ];
 }
 
 // ------------------------------------------------------------
@@ -264,13 +279,20 @@ function buildInteractiveRoomCard(array $room, ?float $budget = null, string $la
 
     $savingsHtml = '';
     $badgeText = ($lang === 'en') ? 'Top Value Pick' : 'Pinakamagandang Rekomendasyon';
-    if ($budget !== null && $budget >= $price) {
-        $diff = $budget - $price;
-        if ($diff > 0) {
-            $savingsLabel = ($lang === 'en') ? "Save ₱" . number_format($diff, 2) : "May sukli kang ₱" . number_format($diff, 2);
-            $savingsHtml = '<span class="savings-pill"><i class="fa-solid fa-piggy-bank"></i> ' . $savingsLabel . '!</span>';
+    if ($budget !== null && $budget > 0) {
+        if ($budget >= $price) {
+            $diff = $budget - $price;
+            if ($diff > 0) {
+                $savingsLabel = ($lang === 'en') ? "Save ₱" . number_format($diff, 2) : "May sukli kang ₱" . number_format($diff, 2);
+                $savingsHtml = '<span class="savings-pill"><i class="fa-solid fa-piggy-bank"></i> ' . $savingsLabel . '!</span>';
+            }
+            $badgeText = ($lang === 'en') ? "Fits your ₱" . number_format($budget, 0) . " budget" : "Pasok sa ₱" . number_format($budget, 0) . " badyet";
+        } else {
+            $shortfall = $price - $budget;
+            $shortLabel = ($lang === 'en') ? "Short by ₱" . number_format($shortfall, 2) : "Kulang ng ₱" . number_format($shortfall, 2);
+            $savingsHtml = '<span class="savings-pill" style="background:rgba(233,69,96,0.18);color:#fda4af;border:1px solid rgba(233,69,96,0.35);"><i class="fa-solid fa-triangle-exclamation"></i> ' . $shortLabel . '</span>';
+            $badgeText = ($lang === 'en') ? "Short by ₱" . number_format($shortfall, 0) : "Kulang ng ₱" . number_format($shortfall, 0);
         }
-        $badgeText = ($lang === 'en') ? "Fits your ₱" . number_format($budget, 0) . " budget" : "Pasok sa ₱" . number_format($budget, 0) . " badyet";
     }
 
     $bookUrl     = isLoggedIn()
@@ -752,23 +774,51 @@ function buildLocalFallbackReply(string $message, string $lowerMsg, string $lang
         $match = getBestRoomForBudget($detectedBudget);
         $bestRoom = $match['best'];
         $cheaperRoom = $match['cheaper'];
-        $diff = $detectedBudget - (float)$bestRoom['price_per_night'];
+        $isShort = !empty($match['is_short']);
+        $shortfall = (float)($match['shortfall'] ?? 0);
+        $nextTier = $match['next_tier'] ?? null;
 
-        if ($lang === 'en') {
-            $html = "For your budget of <strong>₱" . number_format($detectedBudget, 2) . "</strong>, I recommend our <strong>" . htmlspecialchars($bestRoom['name']) . "</strong> at only <strong>₱" . number_format($bestRoom['price_per_night'], 2) . "/night</strong>" . ($diff > 0 ? " (saving you <strong>₱" . number_format($diff, 2) . "</strong>!)" : "!") . "<br><br>";
-            if ($cheaperRoom && $cheaperRoom['id'] !== $bestRoom['id']) {
-                $html .= "• <em>Cheaper option:</em> <strong>" . htmlspecialchars($cheaperRoom['name']) . "</strong> at ₱" . number_format($cheaperRoom['price_per_night'], 2) . "/night.<br>";
+        if ($bestRoom) {
+            $bestName = htmlspecialchars($bestRoom['name']);
+            $bestPriceFmt = number_format((float)$bestRoom['price_per_night'], 2);
+
+            if ($isShort) {
+                $shortFmt = number_format($shortfall, 2);
+                $budgetFmt = number_format($detectedBudget, 2);
+                if ($lang === 'en') {
+                    $html = "Your budget of <strong>₱{$budgetFmt}</strong> is currently <strong>short by ₱{$shortFmt}</strong> — we don't have a room or dorm bed at ₱{$budgetFmt}/night or lower.<br><br>"
+                        . "• <em>Lowest available option:</em> <strong>{$bestName}</strong> at <strong>₱{$bestPriceFmt}/night</strong> (only <strong>₱{$shortFmt}</strong> short of your budget).<br><br>"
+                        . "You can review this closest option below or adjust your budget in the Smart AI Room Matcher:";
+                } else {
+                    $html = "Hanggang <strong>₱{$budgetFmt}</strong> lang po ang inyong badyet, kaya kulang pa ito ng <strong>₱{$shortFmt}</strong> para sa aming pinakamurang kwarto/bed.<br><br>"
+                        . "• <em>Pinakamurang available na opsyon:</em> <strong>{$bestName}</strong> sa halagang <strong>₱{$bestPriceFmt}/gabi</strong> (kulang na lang ng <strong>₱{$shortFmt}</strong>).<br><br>"
+                        . "Tingnan ang pinakamalapit na opsyon sa ibaba:";
+                }
+            } else {
+                $diff = $detectedBudget - (float)$bestRoom['price_per_night'];
+                if ($lang === 'en') {
+                    $html = "For your budget of <strong>₱" . number_format($detectedBudget, 2) . "</strong>, your budget reaches up to <strong>{$bestName}</strong> at <strong>₱{$bestPriceFmt}/night</strong>" . ($diff > 0 ? " (saving you <strong>₱" . number_format($diff, 2) . "</strong>!)" : "!") . "<br><br>";
+                    if ($cheaperRoom && (int)$cheaperRoom['id'] !== (int)$bestRoom['id']) {
+                        $html .= "• <em>Lower-cost option:</em> <strong>" . htmlspecialchars($cheaperRoom['name']) . "</strong> at ₱" . number_format($cheaperRoom['price_per_night'], 2) . "/night.<br>";
+                    }
+                    if ($nextTier) {
+                        $html .= "• <em>Next tier above budget:</em> <strong>" . htmlspecialchars($nextTier['name']) . "</strong> at ₱" . number_format($nextTier['price_per_night'], 2) . "/night (short by ₱" . number_format((float)$nextTier['_shortfall'], 2) . ").<br>";
+                    }
+                    $html .= "<br>Click the button below to book right away:";
+                } else {
+                    $diffText = ($diff > 0) ? " (at may sukli ka pang <strong>₱" . number_format($diff, 2) . "</strong>)" : "";
+                    $html = "Para sa iyong badyet na <strong>₱" . number_format($detectedBudget, 2) . "</strong>, hanggang sa <strong>{$bestName}</strong> (<strong>₱{$bestPriceFmt}/gabi</strong>) ang abot ng budget mo" . $diffText . "!<br><br>";
+                    if ($cheaperRoom && (int)$cheaperRoom['id'] !== (int)$bestRoom['id']) {
+                        $html .= "• <em>Mas murang opsyon:</em> <strong>" . htmlspecialchars($cheaperRoom['name']) . "</strong> sa halagang ₱" . number_format($cheaperRoom['price_per_night'], 2) . "/gabi.<br>";
+                    }
+                    if ($nextTier) {
+                        $html .= "• <em>Susunod na tier (lagpas sa badyet):</em> <strong>" . htmlspecialchars($nextTier['name']) . "</strong> sa ₱" . number_format($nextTier['price_per_night'], 2) . "/gabi (kulang ng ₱" . number_format((float)$nextTier['_shortfall'], 2) . ").<br>";
+                    }
+                    $html .= "<br>Pindutin ang button sa ibaba upang agad itong ma-book:";
+                }
             }
-            $html .= "Click the button below to book right away:";
-        } else {
-            $diffText = ($diff > 0) ? " (at may sukli ka pang <strong>₱" . number_format($diff, 2) . "</strong>)" : "";
-            $html = "Para sa iyong badyet na <strong>₱" . number_format($detectedBudget, 2) . "</strong>, inirerekomenda ko po ang <strong>" . htmlspecialchars($bestRoom['name']) . "</strong> sa halagang <strong>₱" . number_format($bestRoom['price_per_night'], 2) . "/gabi</strong> lamang" . $diffText . "!<br><br>";
-            if ($cheaperRoom && $cheaperRoom['id'] !== $bestRoom['id']) {
-                $html .= "• <em>Mas murang opsyon:</em> <strong>" . htmlspecialchars($cheaperRoom['name']) . "</strong> sa halagang ₱" . number_format($cheaperRoom['price_per_night'], 2) . "/gabi.<br>";
-            }
-            $html .= "Pindutin ang button sa ibaba upang agad itong ma-book:";
+            return ['html' => $html, 'intent' => 'budget_recommend_local', 'room_ids' => [(int)$bestRoom['id']]];
         }
-        return ['html' => $html, 'intent' => 'budget_recommend_local', 'room_ids' => [(int)$bestRoom['id']]];
     }
 
     // C. Contextual "take me there" follow-up fallback

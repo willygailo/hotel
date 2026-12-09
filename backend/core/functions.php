@@ -1744,6 +1744,190 @@ function resolveAiTtsConfig(?string $presetOverride = null, ?string $rateOverrid
 }
 
 /**
+ * Evaluate room recommendations against a guest's budget, pax count, stay preference, and stay nights.
+ * Explicitly identifies budget ceilings ("hanggang dito lang kaya ng budget") and shortfalls
+ * instead of returning misleading or empty dead-end results.
+ */
+function evaluateBudgetRoomMatch(
+    array $rooms,
+    float $budget,
+    int $guests = 1,
+    string $preference = 'any',
+    int $nights = 1
+): array {
+    $guests = max(1, $guests);
+    $nights = max(1, $nights);
+    $budget = max(0.0, $budget);
+    $preference = in_array($preference, ['any', 'budget', 'luxury'], true) ? $preference : 'any';
+
+    if (empty($rooms)) {
+        return [
+            'status'            => 'no_availability',
+            'rooms'             => [],
+            'ceiling_room'      => null,
+            'next_tier_room'    => null,
+            'cheapest_room'     => null,
+            'shortfall'         => 0.0,
+            'min_hotel_rate'    => 0.0,
+            'multi_dorm_option' => null,
+            'pax_exceeded'      => false,
+        ];
+    }
+
+    $enrich = static function (array $r) use ($budget, $nights): array {
+        $price = (float)($r['price_per_night'] ?? 0);
+        $r['_is_dorm']         = !empty($r['is_dorm']) || (stripos((string)($r['type_name'] ?? ''), 'dorm') !== false);
+        $r['_is_available']    = strtolower((string)($r['status'] ?? 'available')) === 'available';
+        $r['_shortfall']       = ($budget > 0) ? max(0.0, round($price - $budget, 2)) : 0.0;
+        $r['_savings']         = ($budget > 0) ? max(0.0, round($budget - $price, 2)) : 0.0;
+        $r['_is_short']        = ($budget > 0 && $price > $budget);
+        $r['_total_for_stay']  = round($price * $nights, 2);
+        return $r;
+    };
+
+    $enriched = array_map($enrich, $rooms);
+    $allPrices = array_map(static fn($r) => (float)($r['price_per_night'] ?? 0), $enriched);
+    $minHotelRate = !empty($allPrices) ? min($allPrices) : 0.0;
+
+    // Multi-bed dormitory option when group size exceeds 1 pax
+    $multiDormOption = null;
+    $dormRooms = array_values(array_filter($enriched, static fn($r) => $r['_is_dorm']));
+    if ($guests > 1 && !empty($dormRooms)) {
+        usort($dormRooms, static function ($a, $b) {
+            if ($a['_is_available'] !== $b['_is_available']) {
+                return $a['_is_available'] ? -1 : 1;
+            }
+            return (float)$a['price_per_night'] <=> (float)$b['price_per_night'];
+        });
+        $bestDorm = $dormRooms[0];
+        $multiTotal = round((float)$bestDorm['price_per_night'] * $guests, 2);
+        $multiShortfall = ($budget > 0) ? max(0.0, round($multiTotal - $budget, 2)) : 0.0;
+        $multiDormOption = [
+            'room'            => $bestDorm,
+            'beds_needed'     => $guests,
+            'total_per_night' => $multiTotal,
+            'shortfall'       => $multiShortfall,
+            'affordable'      => ($budget <= 0 || $multiTotal <= $budget),
+        ];
+    }
+
+    $paxEligible = array_values(array_filter($enriched, static fn($r) => (int)($r['capacity'] ?? 1) >= $guests));
+    $paxExceeded = false;
+    if (empty($paxEligible)) {
+        $paxExceeded = true;
+        $paxEligible = $enriched;
+    }
+
+    $sortByPriceAsc = static function (array $a, array $b): int {
+        if ($a['_is_available'] !== $b['_is_available']) {
+            return $a['_is_available'] ? -1 : 1;
+        }
+        return (float)$a['price_per_night'] <=> (float)$b['price_per_night'];
+    };
+
+    $sortByPriceDesc = static function (array $a, array $b): int {
+        if ($a['_is_available'] !== $b['_is_available']) {
+            return $a['_is_available'] ? -1 : 1;
+        }
+        $cmp = (float)$b['price_per_night'] <=> (float)$a['price_per_night'];
+        if ($cmp !== 0) {
+            return $cmp;
+        }
+        return (int)($a['capacity'] ?? 1) <=> (int)($b['capacity'] ?? 1);
+    };
+
+    // No budget limit set
+    if ($budget <= 0.0) {
+        $list = $paxEligible;
+        if ($preference === 'luxury') {
+            usort($list, $sortByPriceDesc);
+        } elseif ($preference === 'budget') {
+            usort($list, $sortByPriceAsc);
+        } else {
+            usort($list, static function ($a, $b) {
+                if ($a['_is_available'] !== $b['_is_available']) {
+                    return $a['_is_available'] ? -1 : 1;
+                }
+                $capCmp = (int)($a['capacity'] ?? 1) <=> (int)($b['capacity'] ?? 1);
+                return $capCmp !== 0 ? $capCmp : ((float)$a['price_per_night'] <=> (float)$b['price_per_night']);
+            });
+        }
+        return [
+            'status'            => $paxExceeded ? 'pax_exceeded' : 'no_budget_limit',
+            'rooms'             => array_slice($list, 0, 6),
+            'ceiling_room'      => null,
+            'next_tier_room'    => null,
+            'cheapest_room'     => null,
+            'shortfall'         => 0.0,
+            'min_hotel_rate'    => $minHotelRate,
+            'multi_dorm_option' => $multiDormOption,
+            'pax_exceeded'      => $paxExceeded,
+        ];
+    }
+
+    $affordable = array_values(array_filter($paxEligible, static fn($r) => (float)$r['price_per_night'] <= $budget));
+    $aboveBudget = array_values(array_filter($paxEligible, static fn($r) => (float)$r['price_per_night'] > $budget));
+    usort($aboveBudget, $sortByPriceAsc);
+    $nextTierRoom = $aboveBudget[0] ?? null;
+
+    if (!empty($affordable)) {
+        $sortedByCeiling = $affordable;
+        usort($sortedByCeiling, $sortByPriceDesc);
+        $ceilingRoom = $sortedByCeiling[0];
+
+        $sortedResults = $affordable;
+        if ($preference === 'budget') {
+            usort($sortedResults, $sortByPriceAsc);
+        } else {
+            // For both 'any' (Balanced) and 'luxury', prioritize the highest-value room within budget
+            usort($sortedResults, $sortByPriceDesc);
+        }
+
+        // Check if user specifically requested Deluxe/Suites ('luxury') but budget only reaches Standard/Dorm (< ₱1,500)
+        $status = 'within_budget';
+        if ($paxExceeded) {
+            $status = 'pax_exceeded';
+        } elseif ($preference === 'luxury') {
+            $luxuryAffordable = array_filter($affordable, static fn($r) => (float)$r['price_per_night'] >= 1500.0);
+            $luxuryAbove = array_values(array_filter($aboveBudget, static fn($r) => (float)$r['price_per_night'] >= 1500.0));
+            if (empty($luxuryAffordable) && !empty($luxuryAbove)) {
+                $status = 'preference_short';
+                $nextTierRoom = $luxuryAbove[0];
+            }
+        }
+
+        return [
+            'status'            => $status,
+            'rooms'             => array_slice($sortedResults, 0, 6),
+            'ceiling_room'      => $ceilingRoom,
+            'next_tier_room'    => $nextTierRoom,
+            'cheapest_room'     => null,
+            'shortfall'         => $nextTierRoom ? (float)$nextTierRoom['_shortfall'] : 0.0,
+            'min_hotel_rate'    => $minHotelRate,
+            'multi_dorm_option' => $multiDormOption,
+            'pax_exceeded'      => $paxExceeded,
+        ];
+    }
+
+    // Short budget: no room fits $budget for $guests pax -> show closest lowest-cost options with shortfall
+    $fallback = $paxEligible;
+    usort($fallback, $sortByPriceAsc);
+    $cheapestRoom = $fallback[0] ?? null;
+
+    return [
+        'status'            => $paxExceeded ? 'pax_exceeded' : 'short_budget',
+        'rooms'             => array_slice($fallback, 0, 6),
+        'ceiling_room'      => null,
+        'next_tier_room'    => $cheapestRoom,
+        'cheapest_room'     => $cheapestRoom,
+        'shortfall'         => $cheapestRoom ? (float)$cheapestRoom['_shortfall'] : 0.0,
+        'min_hotel_rate'    => $minHotelRate,
+        'multi_dorm_option' => $multiDormOption,
+        'pax_exceeded'      => $paxExceeded,
+    ];
+}
+
+/**
  * Return a cache-busted URL for a frontend asset based on file modification time.
  */
 function assetUrl(string $subpath): string {

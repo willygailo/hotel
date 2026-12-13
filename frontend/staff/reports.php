@@ -3,6 +3,7 @@ require_once __DIR__ . '/../../backend/core/config.php';
 require_once __DIR__ . '/../../backend/core/db.php';
 require_once __DIR__ . '/../../backend/core/session.php';
 require_once __DIR__ . '/../../backend/core/functions.php';
+require_once __DIR__ . '/../../backend/core/report-export.php';
 
 requireRole('staff');
 releaseReadOnlySession();
@@ -21,42 +22,21 @@ if (!in_array($tab, ['booking', 'book_in', 'check_out', 'revenue'], true)) {
     $tab = 'book_in';
 }
 
-// Period preset: all | today | week | month | custom
-$period = strtolower(trim((string)($_GET['period'] ?? 'all')));
-if (!in_array($period, ['all', 'today', 'week', 'month', 'custom'], true)) {
-    $period = 'all';
+// Export mode: '' | 'csv' (active tab) | 'monthly_csv' (full monthly revenue & bookings report)
+$exportMode = strtolower(trim((string)($_GET['export'] ?? '')));
+if (!in_array($exportMode, ['', 'csv', 'monthly_csv'], true)) {
+    $exportMode = '';
 }
+$isExport = ($exportMode !== '');
 
-$todayYmd = date('Y-m-d');
-$fromDate = preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)($_GET['from'] ?? '')) ? (string)$_GET['from'] : '';
-$toDate   = preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)($_GET['to'] ?? '')) ? (string)$_GET['to'] : '';
-
-if ($fromDate !== '' || $toDate !== '') {
-    $period = 'custom';
-    if ($fromDate === '') $fromDate = $toDate;
-    if ($toDate === '')   $toDate = $fromDate;
-    if ($fromDate > $toDate) {
-        [$fromDate, $toDate] = [$toDate, $fromDate];
-    }
-} elseif ($period === 'today') {
-    $fromDate = $todayYmd;
-    $toDate   = $todayYmd;
-} elseif ($period === 'week') {
-    $fromDate = date('Y-m-d', strtotime('-6 days'));
-    $toDate   = $todayYmd;
-} elseif ($period === 'month') {
-    $fromDate = date('Y-m-01');
-    $toDate   = date('Y-m-t');
-}
-
-$hasDateRange = ($fromDate !== '' && $toDate !== '');
-$periodLabel = match ($period) {
-    'today'  => 'Today (' . formatDate($todayYmd) . ')',
-    'week'   => 'Last 7 Days (' . formatDate($fromDate) . ' – ' . formatDate($toDate) . ')',
-    'month'  => 'This Month (' . date('F Y') . ')',
-    'custom' => formatDate($fromDate) . ' – ' . formatDate($toDate),
-    default  => 'All Recorded History',
-};
+// Period preset: all | today | week | month | picked_month | custom
+$filterInfo    = resolveReportPeriodFilter($_GET);
+$period        = $filterInfo['period'];
+$selectedMonth = $filterInfo['selected_month'];
+$fromDate      = $filterInfo['from'];
+$toDate        = $filterInfo['to'];
+$hasDateRange  = $filterInfo['has_range'];
+$periodLabel   = $filterInfo['label'];
 
 // Sidebar badge counts
 $GLOBALS['pendingBookings'] = (int)(dbRow("SELECT COUNT(*) AS cnt FROM bookings WHERE status = 'pending'")['cnt'] ?? 0);
@@ -85,6 +65,9 @@ $bookingKpis = dbRow("
     FROM bookings
 ") ?: [];
 
+$rowLimit300 = $isExport ? '' : ' LIMIT 300';
+$rowLimit500 = $isExport ? '' : ' LIMIT 500';
+
 // 1. Booking Report Rows
 $bkWhere = ["1=1"];
 $bkParams = [];
@@ -107,8 +90,7 @@ $bookingReportRows = dbRows("
         GROUP BY booking_id
     ) ps ON ps.booking_id = b.id
     WHERE " . implode(' AND ', $bkWhere) . "
-    ORDER BY b.id DESC
-    LIMIT 300
+    ORDER BY b.id DESC" . $rowLimit300 . "
 ", $bkParams);
 
 // 2. Book In (Check-in) Report Rows
@@ -121,7 +103,7 @@ if ($hasDateRange) {
 }
 $bookInReportRows = dbRows("
     SELECT b.*,
-           u.first_name, u.middle_name, u.last_name, u.suffix, u.phone,
+           u.first_name, u.middle_name, u.last_name, u.suffix, u.phone, u.email,
            r.room_number, r.name AS room_name,
            COALESCE(ps.paid_amt, 0) AS verified_paid
     FROM bookings b
@@ -133,8 +115,7 @@ $bookInReportRows = dbRows("
         GROUP BY booking_id
     ) ps ON ps.booking_id = b.id
     WHERE " . implode(' AND ', $inWhere) . "
-    ORDER BY COALESCE(b.checked_in_at, b.updated_at) DESC, b.id DESC
-    LIMIT 300
+    ORDER BY COALESCE(b.checked_in_at, b.updated_at) DESC, b.id DESC" . $rowLimit300 . "
 ", $inParams);
 
 // 3. Book Check Out Report Rows
@@ -147,7 +128,7 @@ if ($hasDateRange) {
 }
 $checkOutReportRows = dbRows("
     SELECT b.*,
-           u.first_name, u.middle_name, u.last_name, u.suffix, u.phone,
+           u.first_name, u.middle_name, u.last_name, u.suffix, u.phone, u.email,
            r.room_number, r.name AS room_name,
            COALESCE(ps.paid_amt, 0) AS verified_paid
     FROM bookings b
@@ -159,11 +140,10 @@ $checkOutReportRows = dbRows("
         GROUP BY booking_id
     ) ps ON ps.booking_id = b.id
     WHERE " . implode(' AND ', $outWhere) . "
-    ORDER BY COALESCE(b.checked_out_at, b.updated_at) DESC, b.id DESC
-    LIMIT 300
+    ORDER BY COALESCE(b.checked_out_at, b.updated_at) DESC, b.id DESC" . $rowLimit300 . "
 ", $outParams);
 
-// 4. Revenue Report Rows (Verified Payments + Per-Room Breakdown)
+// 4. Revenue Report Rows (Verified Payments + Complete Booking Stay Details + Monthly Breakdown)
 $revWhere = ["p.status = 'verified'"];
 $revParams = [];
 if ($hasDateRange) {
@@ -171,11 +151,15 @@ if ($hasDateRange) {
     $revParams[] = $fromDate;
     $revParams[] = $toDate;
 }
-$revenueLedgerRows = dbRows("
+$allPeriodRevenueRows = dbRows("
     SELECT p.*,
-           b.booking_code, b.check_in, b.check_out, b.nights, b.num_guests,
-           b.extra_persons, b.extra_beds, b.extra_person_fee, b.extra_bed_fee, b.subtotal AS room_subtotal,
-           u.first_name, u.middle_name, u.last_name, u.suffix,
+           b.booking_code, b.created_at AS booked_at,
+           b.check_in, b.check_out, b.checked_in_at, b.checked_out_at,
+           b.nights, b.num_guests,
+           b.extra_persons, b.extra_beds, b.extra_person_fee, b.extra_bed_fee,
+           b.subtotal AS room_subtotal, b.total_amount AS booking_total,
+           b.status AS booking_status,
+           u.first_name, u.middle_name, u.last_name, u.suffix, u.phone, u.email,
            r.room_number, r.name AS room_name,
            v.first_name AS verifier_fn, v.last_name AS verifier_ln, v.role AS verifier_role
     FROM payments p
@@ -185,12 +169,20 @@ $revenueLedgerRows = dbRows("
     LEFT JOIN users v ON p.verified_by = v.id
     WHERE " . implode(' AND ', $revWhere) . "
     ORDER BY COALESCE(p.verified_at, p.created_at) DESC, p.id DESC
-    LIMIT 400
 ", $revParams);
 
+$monthlyRevenueRows = aggregateMonthlyRevenueRows($allPeriodRevenueRows);
+$revenueLedgerRows  = $isExport ? $allPeriodRevenueRows : array_slice($allPeriodRevenueRows, 0, 500);
+
 $periodRevenueTotal = 0.0;
-foreach ($revenueLedgerRows as $rl) {
-    $periodRevenueTotal += (float)$rl['amount'];
+$periodMayaTotal    = 0.0;
+$periodGcashTotal   = 0.0;
+$periodCashTotal    = 0.0;
+foreach ($monthlyRevenueRows as $mRow) {
+    $periodRevenueTotal += (float)$mRow['total_revenue'];
+    $periodMayaTotal    += (float)$mRow['maya_revenue'];
+    $periodGcashTotal   += (float)$mRow['gcash_revenue'];
+    $periodCashTotal    += (float)$mRow['cash_revenue'];
 }
 
 $roomRevenueSummary = dbRows("
@@ -207,101 +199,52 @@ $roomRevenueSummary = dbRows("
     ORDER BY room_revenue DESC, r.room_number ASC
 ", $hasDateRange ? [$fromDate, $toDate] : []);
 
-// Optional CSV Export
-if (($_GET['export'] ?? '') === 'csv') {
-    $filename = 'marvelous_hotel_' . $tab . '_report_' . date('Ymd_His') . '.csv';
+// Optional CSV Export (Active Tab CSV or Official Monthly Revenue CSV)
+if ($isExport) {
+    $effectiveExportType = ($exportMode === 'monthly_csv') ? 'monthly_csv' : $tab;
+    $monthSlug = ($selectedMonth !== '') ? ('_' . str_replace('-', '', $selectedMonth)) : '';
+    $filenamePrefix = ($effectiveExportType === 'monthly_csv')
+        ? 'marvelous_hotel_monthly_revenue_report'
+        : ('marvelous_hotel_' . $tab . '_report');
+    $filename = $filenamePrefix . $monthSlug . '_' . date('Ymd_His') . '.csv';
+
+    $exportRows = match ($effectiveExportType) {
+        'booking'   => $bookingReportRows,
+        'book_in'   => $bookInReportRows,
+        'check_out' => $checkOutReportRows,
+        default     => $allPeriodRevenueRows,
+    };
+
+    $csvPayload = buildStaffReportCsvString(
+        $effectiveExportType,
+        [
+            'hotel_name'   => $hotelName,
+            'period_label' => $periodLabel,
+            'staff_name'   => $staffName,
+            'generated_at' => date('Y-m-d H:i:s'),
+        ],
+        $exportRows,
+        $monthlyRevenueRows
+    );
+
     header('Content-Type: text/csv; charset=utf-8');
     header('Content-Disposition: attachment; filename="' . $filename . '"');
-    $out = fopen('php://output', 'w');
-    fwrite($out, "\xEF\xBB\xBF"); // UTF-8 BOM for Excel
-
-    if ($tab === 'booking') {
-        fputcsv($out, ['Booking Code', 'Booked On', 'Customer', 'Phone', 'Room', 'Check-In', 'Check-Out', 'Nights', 'Base Pax', 'Extra Pax', 'Extra Beds', 'Total Amount (PHP)', 'Verified Paid (PHP)', 'Status']);
-        foreach ($bookingReportRows as $r) {
-            fputcsv($out, [
-                $r['booking_code'],
-                $r['created_at'],
-                formatFullName($r),
-                $r['phone'] ?: 'N/A',
-                'Room #' . $r['room_number'] . ' - ' . $r['room_name'],
-                $r['check_in'],
-                $r['check_out'],
-                (int)$r['nights'],
-                (int)$r['num_guests'],
-                (int)($r['extra_persons'] ?? 0),
-                (int)($r['extra_beds'] ?? 0),
-                number_format((float)$r['total_amount'], 2, '.', ''),
-                number_format((float)$r['verified_paid'], 2, '.', ''),
-                strtoupper((string)$r['status']),
-            ]);
-        }
-    } elseif ($tab === 'book_in') {
-        fputcsv($out, ['Booking Code', 'Checked-In Timestamp', 'Customer', 'Phone', 'Room', 'Scheduled Stay', 'Base Pax', 'Extra Pax', 'Extra Beds', 'Total Amount (PHP)', 'Verified Paid (PHP)', 'Current Status']);
-        foreach ($bookInReportRows as $r) {
-            fputcsv($out, [
-                $r['booking_code'],
-                $r['checked_in_at'] ?: $r['check_in'],
-                formatFullName($r),
-                $r['phone'] ?: 'N/A',
-                'Room #' . $r['room_number'] . ' - ' . $r['room_name'],
-                $r['check_in'] . ' to ' . $r['check_out'],
-                (int)$r['num_guests'],
-                (int)($r['extra_persons'] ?? 0),
-                (int)($r['extra_beds'] ?? 0),
-                number_format((float)$r['total_amount'], 2, '.', ''),
-                number_format((float)$r['verified_paid'], 2, '.', ''),
-                strtoupper((string)$r['status']),
-            ]);
-        }
-    } elseif ($tab === 'check_out') {
-        fputcsv($out, ['Booking Code', 'Checked-In At', 'Checked-Out At', 'Customer', 'Phone', 'Room', 'Nights', 'Base Pax', 'Extra Pax', 'Extra Beds', 'Total Billed (PHP)', 'Verified Paid (PHP)']);
-        foreach ($checkOutReportRows as $r) {
-            fputcsv($out, [
-                $r['booking_code'],
-                $r['checked_in_at'] ?: $r['check_in'],
-                $r['checked_out_at'] ?: $r['check_out'],
-                formatFullName($r),
-                $r['phone'] ?: 'N/A',
-                'Room #' . $r['room_number'] . ' - ' . $r['room_name'],
-                (int)$r['nights'],
-                (int)$r['num_guests'],
-                (int)($r['extra_persons'] ?? 0),
-                (int)($r['extra_beds'] ?? 0),
-                number_format((float)$r['total_amount'], 2, '.', ''),
-                number_format((float)$r['verified_paid'], 2, '.', ''),
-            ]);
-        }
-    } else {
-        fputcsv($out, ['Payment ID', 'Verified At', 'Booking Code', 'Customer', 'Room', 'Method', 'Reference #', 'Room Subtotal (PHP)', 'Extra Fees (PHP)', 'Amount Collected (PHP)', 'Verified By']);
-        foreach ($revenueLedgerRows as $r) {
-            $vName = trim(($r['verifier_fn'] ?? '') . ' ' . ($r['verifier_ln'] ?? '')) ?: 'Staff/Admin';
-            $extrasAmt = (float)($r['extra_person_fee'] ?? 0) + (float)($r['extra_bed_fee'] ?? 0);
-            fputcsv($out, [
-                (int)$r['id'],
-                $r['verified_at'] ?: $r['created_at'],
-                $r['booking_code'],
-                formatFullName($r),
-                'Room #' . $r['room_number'] . ' - ' . $r['room_name'],
-                strtoupper((string)$r['method']),
-                $r['reference_number'] ?: 'N/A',
-                number_format((float)$r['room_subtotal'], 2, '.', ''),
-                number_format($extrasAmt, 2, '.', ''),
-                number_format((float)$r['amount'], 2, '.', ''),
-                $vName,
-            ]);
-        }
-    }
-    fclose($out);
+    echo $csvPayload;
     exit;
 }
 
-$buildReportUrl = function (array $overrides = []) use ($tab, $period, $fromDate, $toDate): string {
+$buildReportUrl = function (array $overrides = []) use ($tab, $period, $selectedMonth, $fromDate, $toDate): string {
+    $usePeriod = $overrides['period'] ?? $period;
     $q = [
         'tab'    => $overrides['tab'] ?? $tab,
-        'period' => $overrides['period'] ?? $period,
+        'period' => $usePeriod,
     ];
-    $usePeriod = $q['period'];
-    if ($usePeriod === 'custom') {
+    if ($usePeriod === 'picked_month') {
+        $m = $overrides['month'] ?? $selectedMonth;
+        if ($m !== '') {
+            $q['month'] = $m;
+        }
+    } elseif ($usePeriod === 'custom') {
         $f = $overrides['from'] ?? $fromDate;
         $t = $overrides['to'] ?? $toDate;
         if ($f !== '') $q['from'] = $f;
@@ -397,9 +340,12 @@ $buildReportUrl = function (array $overrides = []) use ($tab, $period, $fromDate
         <button type="button" class="sidebar-collapse-btn" data-sidebar-collapse title="Toggle Compact Sidebar" aria-label="Toggle Compact Sidebar" aria-expanded="true"><i class="fa-solid fa-bars-staggered"></i></button>
         <div class="topbar-title">Staff Reports &amp; Hotel Revenue</div>
       </div>
-      <div class="topbar-actions">
-        <a href="<?= h($buildReportUrl(['export' => 'csv'])) ?>" class="btn btn-ghost btn-sm" style="border:1px solid rgba(34,197,94,0.4);color:#86efac;">
-          <i class="fa-solid fa-file-csv"></i> Export CSV
+      <div class="topbar-actions" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <a href="<?= h($buildReportUrl(['export' => 'csv'])) ?>" class="btn btn-ghost btn-sm" style="border:1px solid rgba(78,154,241,0.45);color:#93c5fd;" title="Export the currently active tab with Month, Day, Date, Check-In, Check-Out, Days & Totals">
+          <i class="fa-solid fa-file-csv"></i> Export Tab CSV
+        </a>
+        <a href="<?= h($buildReportUrl(['export' => 'monthly_csv'])) ?>" class="btn btn-ghost btn-sm" style="border:1px solid rgba(34,197,94,0.55);background:rgba(34,197,94,0.12);color:#86efac;font-weight:700;" title="Export complete Monthly Revenue Summary + Guest Bookings, Check-In/Check-Out, Days & Revenue CSV">
+          <i class="fa-solid fa-calendar-check"></i> Export Monthly Revenue CSV
         </a>
         <button type="button" onclick="window.print()" class="btn btn-gold btn-sm">
           <i class="fa-solid fa-print"></i> Print Report
@@ -495,7 +441,7 @@ $buildReportUrl = function (array $overrides = []) use ($tab, $period, $fromDate
         </a>
       </div>
 
-      <!-- Date Range & Search Filter Toolbar -->
+      <!-- Date Range, Month Picker & Search Filter Toolbar -->
       <div class="card no-print" style="padding:14px 18px;margin-bottom:20px;">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
           <div class="staff-filter-pills">
@@ -505,16 +451,24 @@ $buildReportUrl = function (array $overrides = []) use ($tab, $period, $fromDate
             <a href="<?= h($buildReportUrl(['period' => 'month'])) ?>" class="staff-filter-pill <?= $period === 'month' ? 'active' : '' ?>">This Month</a>
           </div>
 
+          <form action="reports.php" method="GET" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;" title="Select a specific Month for Monthly Operational & Revenue Report">
+            <input type="hidden" name="tab" value="<?= h($tab) ?>">
+            <input type="hidden" name="period" value="picked_month">
+            <label style="font-size:0.78rem;color:var(--gold);font-weight:700;"><i class="fa-regular fa-calendar"></i> Month:</label>
+            <input type="month" name="month" value="<?= h($selectedMonth !== '' ? $selectedMonth : date('Y-m')) ?>" onchange="this.form.submit()" class="form-control" style="width:155px;padding:6px 10px;font-size:0.8rem;<?= $period === 'picked_month' ? 'border-color:var(--gold);' : '' ?>">
+            <button type="submit" class="btn btn-gold btn-sm" style="padding:6px 10px;"><i class="fa-solid fa-calendar-days"></i> View Month</button>
+          </form>
+
           <form action="reports.php" method="GET" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <input type="hidden" name="tab" value="<?= h($tab) ?>">
             <input type="hidden" name="period" value="custom">
-            <input type="date" name="from" value="<?= h($fromDate) ?>" class="form-control" style="width:148px;padding:6px 10px;font-size:0.8rem;" title="From Date">
+            <input type="date" name="from" value="<?= h($fromDate) ?>" class="form-control" style="width:142px;padding:6px 10px;font-size:0.8rem;" title="From Date">
             <span style="color:var(--text-muted);font-size:0.8rem;">to</span>
-            <input type="date" name="to" value="<?= h($toDate) ?>" class="form-control" style="width:148px;padding:6px 10px;font-size:0.8rem;" title="To Date">
+            <input type="date" name="to" value="<?= h($toDate) ?>" class="form-control" style="width:142px;padding:6px 10px;font-size:0.8rem;" title="To Date">
             <button type="submit" class="btn btn-primary btn-sm"><i class="fa-solid fa-filter"></i> Filter Dates</button>
           </form>
 
-          <div style="min-width:220px;">
+          <div style="min-width:210px;">
             <input type="text" data-table-search data-table-target="#activeReportTable" class="form-control" placeholder="Search customer, booking #, room..." style="padding:7px 12px;font-size:0.82rem;background:rgba(255,255,255,0.05);">
           </div>
         </div>
@@ -546,16 +500,25 @@ $buildReportUrl = function (array $overrides = []) use ($tab, $period, $fromDate
                   <?php if (empty($bookingReportRows)): ?>
                     <tr data-empty-row><td colspan="8" class="text-center" style="padding:30px;color:var(--text-muted);">No booking records found for the selected period.</td></tr>
                   <?php else: ?>
-                    <?php foreach ($bookingReportRows as $r): ?>
+                    <?php foreach ($bookingReportRows as $r):
+                      $bkDateInfo = formatReportDateParts((string)$r['created_at']);
+                      $bkStayInfo = formatStayDurationDays((int)$r['nights'], (string)$r['check_in'], (string)$r['check_out']);
+                    ?>
                       <tr>
                         <td class="col-nowrap"><strong>#<?= h($r['booking_code']) ?></strong></td>
-                        <td class="col-nowrap"><?= formatDate($r['created_at'], 'M d, Y h:i A') ?></td>
+                        <td class="col-nowrap">
+                          <div><?= formatDate($r['created_at'], 'M d, Y h:i A') ?></div>
+                          <div style="font-size:0.7rem;color:var(--text-muted);"><?= h($bkDateInfo['month_label']) ?> &middot; <?= h($bkDateInfo['day_name']) ?></div>
+                        </td>
                         <td>
                           <strong><?= h(formatFullName($r)) ?></strong>
                           <div style="font-size:0.74rem;color:var(--text-muted);"><?= h($r['phone'] ?: $r['email']) ?></div>
                         </td>
                         <td class="col-nowrap">Room #<?= h($r['room_number']) ?><br><small style="color:var(--text-muted);"><?= h($r['room_name']) ?></small></td>
-                        <td class="col-nowrap"><?= formatDate($r['check_in']) ?> &rarr; <?= formatDate($r['check_out']) ?> (<?= (int)$r['nights'] ?>n)</td>
+                        <td class="col-nowrap">
+                          <div><?= formatDate($r['check_in']) ?> &rarr; <?= formatDate($r['check_out']) ?></div>
+                          <div style="font-size:0.72rem;color:var(--gold);font-weight:600;"><?= h($bkStayInfo['label']) ?></div>
+                        </td>
                         <td class="col-nowrap">
                           <?= (int)$r['num_guests'] ?> Pax
                           <?php if ((int)($r['extra_persons'] ?? 0) > 0): ?>
@@ -602,18 +565,28 @@ $buildReportUrl = function (array $overrides = []) use ($tab, $period, $fromDate
                   <?php if (empty($bookInReportRows)): ?>
                     <tr data-empty-row><td colspan="8" class="text-center" style="padding:30px;color:var(--text-muted);">No check-in records found for the selected period.</td></tr>
                   <?php else: ?>
-                    <?php foreach ($bookInReportRows as $r): ?>
+                    <?php foreach ($bookInReportRows as $r):
+                      $inAnchorParts = formatReportDateParts(!empty($r['checked_in_at']) ? (string)$r['checked_in_at'] : (string)$r['check_in']);
+                      $inStayInfo    = formatStayDurationDays((int)$r['nights'], (string)$r['check_in'], (string)$r['check_out']);
+                    ?>
                       <tr>
-                        <td class="col-nowrap"><strong>#<?= h($r['booking_code']) ?></strong></td>
+                        <td class="col-nowrap">
+                          <strong>#<?= h($r['booking_code']) ?></strong>
+                          <div style="font-size:0.7rem;color:var(--text-muted);">Booked: <?= formatDate($r['created_at']) ?></div>
+                        </td>
                         <td class="col-nowrap" style="color:#86efac;font-weight:600;">
                           <?= !empty($r['checked_in_at']) ? formatDate($r['checked_in_at'], 'M d, Y h:i A') : formatDate($r['check_in'], 'M d, Y') ?>
+                          <div style="font-size:0.7rem;color:var(--text-muted);font-weight:400;"><?= h($inAnchorParts['month_label']) ?> &middot; <?= h($inAnchorParts['day_name']) ?></div>
                         </td>
                         <td>
                           <strong><?= h(formatFullName($r)) ?></strong>
                           <div style="font-size:0.74rem;color:var(--text-muted);"><i class="fa-solid fa-phone"></i> <?= h($r['phone'] ?: 'N/A') ?></div>
                         </td>
                         <td class="col-nowrap">Room #<?= h($r['room_number']) ?><br><small style="color:var(--text-muted);"><?= h($r['room_name']) ?></small></td>
-                        <td class="col-nowrap"><?= formatDate($r['check_in']) ?> &rarr; <?= formatDate($r['check_out']) ?></td>
+                        <td class="col-nowrap">
+                          <div><?= formatDate($r['check_in']) ?> &rarr; <?= formatDate($r['check_out']) ?></div>
+                          <div style="font-size:0.72rem;color:var(--gold);font-weight:600;"><?= h($inStayInfo['label']) ?></div>
+                        </td>
                         <td class="col-nowrap">
                           <?= (int)$r['num_guests'] ?> Pax
                           <?php if ((int)($r['extra_persons'] ?? 0) > 0): ?>
@@ -663,18 +636,28 @@ $buildReportUrl = function (array $overrides = []) use ($tab, $period, $fromDate
                   <?php if (empty($checkOutReportRows)): ?>
                     <tr data-empty-row><td colspan="8" class="text-center" style="padding:30px;color:var(--text-muted);">No check-out records found for the selected period.</td></tr>
                   <?php else: ?>
-                    <?php foreach ($checkOutReportRows as $r): ?>
+                    <?php foreach ($checkOutReportRows as $r):
+                      $outDateInfo = formatReportDateParts(!empty($r['checked_out_at']) ? (string)$r['checked_out_at'] : (string)$r['check_out']);
+                      $outStayInfo = formatStayDurationDays((int)$r['nights'], (string)$r['check_in'], (string)$r['check_out']);
+                    ?>
                       <tr>
-                        <td class="col-nowrap"><strong>#<?= h($r['booking_code']) ?></strong></td>
+                        <td class="col-nowrap">
+                          <strong>#<?= h($r['booking_code']) ?></strong>
+                          <div style="font-size:0.7rem;color:var(--text-muted);">Booked: <?= formatDate($r['created_at']) ?></div>
+                        </td>
                         <td>
                           <strong><?= h(formatFullName($r)) ?></strong>
                           <div style="font-size:0.74rem;color:var(--text-muted);"><i class="fa-solid fa-phone"></i> <?= h($r['phone'] ?: 'N/A') ?></div>
                         </td>
                         <td class="col-nowrap">Room #<?= h($r['room_number']) ?><br><small style="color:var(--text-muted);"><?= h($r['room_name']) ?></small></td>
                         <td class="col-nowrap"><?= !empty($r['checked_in_at']) ? formatDate($r['checked_in_at'], 'M d, Y h:i A') : formatDate($r['check_in'], 'M d, Y') ?></td>
-                        <td class="col-nowrap" style="color:#fde047;font-weight:600;"><?= !empty($r['checked_out_at']) ? formatDate($r['checked_out_at'], 'M d, Y h:i A') : formatDate($r['check_out'], 'M d, Y') ?></td>
+                        <td class="col-nowrap" style="color:#fde047;font-weight:600;">
+                          <div><?= !empty($r['checked_out_at']) ? formatDate($r['checked_out_at'], 'M d, Y h:i A') : formatDate($r['check_out'], 'M d, Y') ?></div>
+                          <div style="font-size:0.7rem;color:var(--text-muted);font-weight:400;"><?= h($outDateInfo['month_label']) ?> &middot; <?= h($outDateInfo['day_name']) ?></div>
+                        </td>
                         <td class="col-nowrap">
-                          <?= (int)$r['nights'] ?>n &middot; <?= (int)$r['num_guests'] ?> Pax
+                          <div style="font-weight:600;color:var(--gold);font-size:0.78rem;"><?= h($outStayInfo['label']) ?></div>
+                          <div style="font-size:0.74rem;"><?= (int)$r['num_guests'] ?> Pax</div>
                           <?php if ((int)($r['extra_persons'] ?? 0) > 0 || (int)($r['extra_beds'] ?? 0) > 0): ?>
                             <div style="font-size:0.7rem;color:#facc15;">+<?= (int)($r['extra_persons'] ?? 0) ?> Pax / +<?= (int)($r['extra_beds'] ?? 0) ?> Bed</div>
                           <?php endif; ?>
@@ -694,20 +677,70 @@ $buildReportUrl = function (array $overrides = []) use ($tab, $period, $fromDate
         <!-- ==================== TAB 4: HOTEL REVENUE REPORT (KITA NG HOTEL) ==================== -->
         <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(190px, 1fr));gap:12px;margin-bottom:20px;">
           <div class="card" style="padding:14px 16px;">
-            <div style="font-size:0.74rem;color:var(--text-muted);text-transform:uppercase;">PayMaya (Maya) Collected</div>
-            <div style="font-size:1.2rem;font-weight:800;color:#00e074;margin-top:4px;"><?= formatCurrency((float)($revKpis['maya_revenue'] ?? 0)) ?></div>
+            <div style="font-size:0.74rem;color:var(--text-muted);text-transform:uppercase;">PayMaya (Maya) in Period</div>
+            <div style="font-size:1.2rem;font-weight:800;color:#00e074;margin-top:4px;"><?= formatCurrency($periodMayaTotal) ?></div>
           </div>
           <div class="card" style="padding:14px 16px;">
-            <div style="font-size:0.74rem;color:var(--text-muted);text-transform:uppercase;">GCash Collected</div>
-            <div style="font-size:1.2rem;font-weight:800;color:#60a5fa;margin-top:4px;"><?= formatCurrency((float)($revKpis['gcash_revenue'] ?? 0)) ?></div>
+            <div style="font-size:0.74rem;color:var(--text-muted);text-transform:uppercase;">GCash in Period</div>
+            <div style="font-size:1.2rem;font-weight:800;color:#60a5fa;margin-top:4px;"><?= formatCurrency($periodGcashTotal) ?></div>
           </div>
           <div class="card" style="padding:14px 16px;">
-            <div style="font-size:0.74rem;color:var(--text-muted);text-transform:uppercase;">Frontdesk Cash Collected</div>
-            <div style="font-size:1.2rem;font-weight:800;color:#facc15;margin-top:4px;"><?= formatCurrency((float)($revKpis['cash_revenue'] ?? 0)) ?></div>
+            <div style="font-size:0.74rem;color:var(--text-muted);text-transform:uppercase;">Frontdesk Cash in Period</div>
+            <div style="font-size:1.2rem;font-weight:800;color:#facc15;margin-top:4px;"><?= formatCurrency($periodCashTotal) ?></div>
           </div>
           <div class="card" style="padding:14px 16px;border-color:rgba(201,168,76,0.45);">
             <div style="font-size:0.74rem;color:var(--gold);text-transform:uppercase;font-weight:700;">Selected Period Revenue</div>
             <div style="font-size:1.25rem;font-weight:800;color:#fff;margin-top:4px;"><?= formatCurrency($periodRevenueTotal) ?></div>
+          </div>
+        </div>
+
+        <!-- Monthly Revenue Summary Breakdown (Buwanang Kita ng Hotel) -->
+        <div class="card" style="margin-bottom:22px;border-color:rgba(34,197,94,0.35);">
+          <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+            <h2 class="card-title" style="margin:0;"><i class="fa-solid fa-calendar-check" style="color:#4ade80;margin-right:8px;"></i> Monthly Revenue Summary (Buwanang Kita ng Hotel)</h2>
+            <span style="font-size:0.78rem;color:var(--text-muted);">Period: <?= h($periodLabel) ?></span>
+          </div>
+          <div class="card-body" style="padding:0;">
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th>Month</th>
+                    <th>Bookings</th>
+                    <th>Stay Duration (Nights / Days)</th>
+                    <th class="col-amount">PayMaya</th>
+                    <th class="col-amount">GCash</th>
+                    <th class="col-amount">Cash</th>
+                    <th class="col-amount">Extra Fees</th>
+                    <th class="col-amount">Monthly Revenue (Kita)</th>
+                    <th class="no-print">Export Month</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <?php if (empty($monthlyRevenueRows)): ?>
+                    <tr><td colspan="9" class="text-center" style="padding:24px;color:var(--text-muted);">No verified monthly revenue records found for this period.</td></tr>
+                  <?php else: ?>
+                    <?php foreach ($monthlyRevenueRows as $mRev): ?>
+                      <tr>
+                        <td class="col-nowrap"><strong><?= h($mRev['month_label']) ?></strong></td>
+                        <td class="col-nowrap"><?= (int)$mRev['booking_count'] ?> booking(s) <small style="color:var(--text-muted);">(<?= (int)$mRev['tx_count'] ?> tx)</small></td>
+                        <td class="col-nowrap"><?= (int)$mRev['total_nights'] ?> Night(s) / <?= (int)$mRev['total_days'] ?> Days</td>
+                        <td class="col-amount"><?= formatCurrency((float)$mRev['maya_revenue']) ?></td>
+                        <td class="col-amount"><?= formatCurrency((float)$mRev['gcash_revenue']) ?></td>
+                        <td class="col-amount"><?= formatCurrency((float)$mRev['cash_revenue']) ?></td>
+                        <td class="col-amount" style="color:#e9d5ff;"><?= formatCurrency((float)$mRev['extras_revenue']) ?></td>
+                        <td class="col-amount" style="color:#4ade80;font-weight:800;"><?= formatCurrency((float)$mRev['total_revenue']) ?></td>
+                        <td class="col-nowrap no-print">
+                          <a href="<?= h($buildReportUrl(['period' => 'picked_month', 'month' => $mRev['month_key'], 'export' => 'monthly_csv'])) ?>" class="btn btn-ghost btn-sm" style="padding:4px 9px;font-size:0.74rem;border:1px solid rgba(34,197,94,0.4);color:#86efac;" title="Download CSV Report for <?= h($mRev['month_label']) ?>">
+                            <i class="fa-solid fa-download"></i> CSV
+                          </a>
+                        </td>
+                      </tr>
+                    <?php endforeach; ?>
+                  <?php endif; ?>
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
 
@@ -748,7 +781,7 @@ $buildReportUrl = function (array $overrides = []) use ($tab, $period, $fromDate
         <!-- Verified Revenue Ledger -->
         <div class="card">
           <div class="card-header">
-            <h2 class="card-title" style="margin:0;"><i class="fa-solid fa-sack-dollar" style="color:#4ade80;margin-right:8px;"></i> Verified Revenue Transactions Ledger (<?= count($revenueLedgerRows) ?>)</h2>
+            <h2 class="card-title" style="margin:0;"><i class="fa-solid fa-sack-dollar" style="color:#4ade80;margin-right:8px;"></i> Verified Revenue Transactions Ledger (<?= count($allPeriodRevenueRows) ?>)</h2>
             <span style="font-size:0.82rem;color:var(--gold);font-weight:700;">Total: <?= formatCurrency($periodRevenueTotal) ?></span>
           </div>
           <div class="card-body" style="padding:0;">
@@ -756,10 +789,10 @@ $buildReportUrl = function (array $overrides = []) use ($tab, $period, $fromDate
               <table class="table" id="activeReportTable">
                 <thead>
                   <tr>
-                    <th>Date Verified</th>
+                    <th>Month / Day / Verified</th>
                     <th>Booking ID</th>
-                    <th>Customer</th>
-                    <th>Room</th>
+                    <th>Guest (Nag-book)</th>
+                    <th>Room &amp; Check-In / Check-Out</th>
                     <th>Channel &amp; Ref #</th>
                     <th>Base vs. Extras</th>
                     <th>Verified By</th>
@@ -771,14 +804,31 @@ $buildReportUrl = function (array $overrides = []) use ($tab, $period, $fromDate
                     <tr data-empty-row><td colspan="8" class="text-center" style="padding:30px;color:var(--text-muted);">No verified revenue transactions recorded in this period.</td></tr>
                   <?php else: ?>
                     <?php foreach ($revenueLedgerRows as $rl):
-                      $extrasFee = (float)($rl['extra_person_fee'] ?? 0) + (float)($rl['extra_bed_fee'] ?? 0);
-                      $vName = trim(($rl['verifier_fn'] ?? '') . ' ' . ($rl['verifier_ln'] ?? '')) ?: 'Staff/Admin';
+                      $extrasFee   = (float)($rl['extra_person_fee'] ?? 0) + (float)($rl['extra_bed_fee'] ?? 0);
+                      $vName       = trim(($rl['verifier_fn'] ?? '') . ' ' . ($rl['verifier_ln'] ?? '')) ?: 'Staff/Admin';
+                      $revDateInfo = formatReportDateParts(!empty($rl['verified_at']) ? (string)$rl['verified_at'] : (string)$rl['created_at']);
+                      $revStayInfo = formatStayDurationDays((int)($rl['nights'] ?? 1), (string)($rl['check_in'] ?? ''), (string)($rl['check_out'] ?? ''));
                     ?>
                       <tr>
-                        <td class="col-nowrap"><?= formatDate($rl['verified_at'] ?: $rl['created_at'], 'M d, Y h:i A') ?></td>
-                        <td class="col-nowrap"><strong>#<?= h($rl['booking_code']) ?></strong></td>
-                        <td><strong><?= h(formatFullName($rl)) ?></strong></td>
-                        <td class="col-nowrap">Room #<?= h($rl['room_number']) ?></td>
+                        <td class="col-nowrap">
+                          <div style="font-weight:600;"><?= formatDate($rl['verified_at'] ?: $rl['created_at'], 'M d, Y h:i A') ?></div>
+                          <div style="font-size:0.72rem;color:var(--text-muted);"><?= h($revDateInfo['month_label']) ?> &middot; <?= h($revDateInfo['day_name']) ?></div>
+                        </td>
+                        <td class="col-nowrap">
+                          <strong>#<?= h($rl['booking_code']) ?></strong>
+                          <?php if (!empty($rl['booked_at'])): ?>
+                            <div style="font-size:0.7rem;color:var(--text-muted);">Booked: <?= formatDate($rl['booked_at']) ?></div>
+                          <?php endif; ?>
+                        </td>
+                        <td>
+                          <strong><?= h(formatFullName($rl)) ?></strong>
+                          <div style="font-size:0.72rem;color:var(--text-muted);"><?= h(!empty($rl['phone']) ? $rl['phone'] : 'N/A') ?></div>
+                        </td>
+                        <td class="col-nowrap">
+                          <div><strong>Room #<?= h($rl['room_number']) ?></strong> <small style="color:var(--text-muted);"><?= h($rl['room_name']) ?></small></div>
+                          <div style="font-size:0.74rem;color:#93c5fd;"><?= formatDate($rl['check_in']) ?> &rarr; <?= formatDate($rl['check_out']) ?></div>
+                          <div style="font-size:0.7rem;color:var(--gold);font-weight:600;"><?= h($revStayInfo['label']) ?></div>
+                        </td>
                         <td class="col-nowrap">
                           <span style="text-transform:uppercase;font-weight:700;color:#60a5fa;"><?= h($rl['method']) ?></span>
                           <div style="font-size:0.72rem;color:var(--text-muted);"><code><?= h($rl['reference_number'] ?: 'N/A') ?></code></div>

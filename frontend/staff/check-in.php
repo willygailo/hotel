@@ -207,6 +207,38 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_guest'])) {
                     setFlash('info', "Booking #{$bk['booking_code']} was already checked out.");
                 }
             }
+        } elseif ($act === 'cancel_booking') {
+            if ($bk['status'] !== 'confirmed') {
+                setFlash('warning', "Only confirmed (not yet checked-in) bookings can be cancelled from the Arrivals desk.");
+            } else {
+                $cancelReason = trim((string)($_POST['cancel_reason'] ?? ''));
+                $staffRow = dbRow("SELECT first_name, last_name FROM users WHERE id = ? LIMIT 1", [$staffId]);
+                $staffFullName = $staffRow ? trim(($staffRow['first_name'] ?? '') . ' ' . ($staffRow['last_name'] ?? '')) : '';
+                $staffLbl = $staffFullName !== '' ? "Frontdesk Staff ({$staffFullName})" : "Frontdesk Staff (#{$staffId})";
+                if ($cancelReason === '') {
+                    $cancelReason = "Cancelled by {$staffLbl}";
+                }
+                $updated = dbExec(
+                    "UPDATE bookings SET status = 'cancelled', cancelled_at = NOW(), cancelled_reason = ? WHERE id = ? AND status = 'confirmed'",
+                    [$cancelReason, $bookingId]
+                );
+                if ($updated > 0) {
+                    cancelPaymentsForBooking($bookingId, $staffId, "Cancelled by {$staffLbl}: {$cancelReason}");
+                    releaseRoomOccupancyIfIdle((int)$bk['room_id'], $bookingId);
+                    $dateLbl = formatDate($bk['check_in'], 'M d, Y') . ' – ' . formatDate($bk['check_out'], 'M d, Y');
+                    auditLog('Staff Cancelled Booking', 'Staff Module', "Confirmed Booking #{$bk['booking_code']} cancelled by {$staffLbl}. Reason: {$cancelReason}");
+                    createNotification(
+                        (int)$bk['user_id'],
+                        'Booking & Payment Cancelled',
+                        "Your booking #{$bk['booking_code']} ({$bk['room_name']}, {$dateLbl}) was cancelled by {$staffLbl}. Reason: {$cancelReason}",
+                        'alert',
+                        'my-bookings.php'
+                    );
+                    setFlash('warning', "Booking #{$bk['booking_code']} has been cancelled. Room #{$bk['room_number']} dates ({$dateLbl}) are now open for other guests.");
+                } else {
+                    setFlash('info', "Booking #{$bk['booking_code']} was already updated.");
+                }
+            }
         }
     }
     header("Location: check-in.php" . $buildQs());
@@ -439,6 +471,7 @@ $activeStays = dbRows("
                           <?= csrfField() ?>
                           <input type="hidden" name="booking_id" value="<?= (int)$st['id'] ?>">
                           <input type="hidden" name="action_guest" value="1">
+                          <input type="hidden" name="cancel_reason" value="">
                           <?php if ($st['status'] === 'confirmed'): ?>
                             <?php if ($roomMaint): ?>
                               <span class="badge badge-danger" title="Update Room Status before checking in"><i class="fa-solid fa-ban"></i> Room Blocked (Maint.)</span>
@@ -448,7 +481,10 @@ $activeStays = dbRows("
                                   <input type="checkbox" name="confirm_unpaid_checkin" value="1"> Desk Override (Unpaid)
                                 </label>
                               <?php endif; ?>
-                              <button type="submit" name="action_type" value="check_in" class="btn btn-primary btn-sm"><i class="fa-solid fa-key"></i> Check In</button>
+                              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                                <button type="submit" name="action_type" value="check_in" class="btn btn-primary btn-sm"><i class="fa-solid fa-key"></i> Check In</button>
+                                <button type="submit" name="action_type" value="cancel_booking" class="btn btn-danger btn-sm" onclick="return promptStaffCheckinCancel(this.form, <?= json_encode($st['booking_code']) ?>)" title="Cancel Booking &amp; Free Dates"><i class="fa-solid fa-ban"></i> Cancel</button>
+                              </div>
                             <?php endif; ?>
                           <?php elseif ($st['status'] === 'checked_in'): ?>
                             <button type="submit" name="action_type" value="check_out" class="btn btn-warning btn-sm"><i class="fa-solid fa-door-closed"></i> Check Out</button>
@@ -596,6 +632,14 @@ const STAFF_EP_RATE = <?= json_encode($extraPersonRate) ?>;
 const STAFF_EB_RATE = <?= json_encode($extraBedRate) ?>;
 let currentStaffExtrasCtx = null;
 let prevStaffEp = 0;
+
+function promptStaffCheckinCancel(form, code) {
+  const r = prompt('Cancel Booking #' + code + ' and free its dates for other guests?\n\nEnter cancellation reason (optional):', '');
+  if (r === null) return false;
+  const inp = form.querySelector('input[name="cancel_reason"]');
+  if (inp) inp.value = r.trim();
+  return true;
+}
 
 function openStaffExtrasModal(ctx) {
   currentStaffExtrasCtx = ctx;

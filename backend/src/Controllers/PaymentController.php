@@ -39,11 +39,12 @@ class PaymentController
 
         $body = $request->getParsedBody();
         $decision = is_array($body) ? strtolower(trim((string)($body['decision'] ?? ''))) : '';
-        if (!in_array($decision, ['verify', 'reject'], true)) {
-            return JsonResponder::error($response, "Decision must be 'verify' or 'reject'.", 422);
+        $reason = is_array($body) ? trim((string)($body['reason'] ?? '')) : '';
+        if (!in_array($decision, ['verify', 'reject', 'cancel'], true)) {
+            return JsonResponder::error($response, "Decision must be 'verify', 'reject', or 'cancel'.", 422);
         }
 
-        $res = $this->payments->applyDecision($paymentId, $decision, (int)\currentUserId(), \currentRole());
+        $res = $this->payments->applyDecision($paymentId, $decision, (int)\currentUserId(), \currentRole(), $reason);
         if (empty($res['ok'])) {
             return JsonResponder::error($response, (string)($res['message'] ?? 'Payment update failed.'), 409);
         }

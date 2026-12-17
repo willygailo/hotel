@@ -731,15 +731,26 @@ $hotelTagline = getSetting('hotel_tagline', 'Your Home Away From Home');
               <span class="room-amenity-tag">+<?= count($amenities) - 4 ?> more</span>
               <?php endif; ?>
             </div>
-            <div class="room-card-footer">
+            <div class="room-card-footer" style="gap:8px;flex-wrap:wrap;">
               <div>
                 <div class="room-price-main"><?= formatCurrency($room['price_per_night']) ?></div>
                 <div class="room-price-sub"><?= $isDorm ? 'per bed / night' : 'per night (overnight)' ?></div>
               </div>
-              <a href="<?= isLoggedIn() ? 'user/booking.php?room_id='.$room['id'] : 'auth/welcome.php?redirect='.urlencode('user/booking.php?room_id='.$room['id']) ?>" 
-                 class="btn btn-gold btn-sm" id="bookBtn<?= $room['id'] ?>">
-                <?= isLoggedIn() ? 'Book Now' : 'Book Now' ?>
-              </a>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <?php $roomActiveCnt = count($allBookingsMap[(int)$room['id']] ?? []); ?>
+                <button type="button"
+                        class="btn btn-ghost btn-sm"
+                        onclick="openRoomBookersModal(<?= (int)$room['id'] ?>)"
+                        title="See who booked this room and the booked dates"
+                        style="border:1px solid rgba(201,168,76,0.35);font-size:0.76rem;padding:6px 10px;">
+                  <i class="fa-solid fa-calendar-days" style="color:var(--gold);"></i>
+                  <?= $roomActiveCnt > 0 ? "Who Booked ({$roomActiveCnt})" : 'View Schedule' ?>
+                </button>
+                <a href="<?= isLoggedIn() ? 'user/booking.php?room_id='.$room['id'] : 'auth/welcome.php?redirect='.urlencode('user/booking.php?room_id='.$room['id']) ?>" 
+                   class="btn btn-gold btn-sm" id="bookBtn<?= $room['id'] ?>">
+                  Book Now
+                </a>
+              </div>
             </div>
           </div>
         </div>
@@ -1137,6 +1148,10 @@ renderCentralNav('home');
   </div>
 </div>
 
+<?php
+require_once __DIR__ . '/../components/room-bookings-modal.php';
+renderPublicRoomBookingsModal($rooms, $allBookingsMap);
+?>
 <script defer src="<?= h(assetUrl('js/core.js')) ?>"></script>
 <script defer src="<?= h(assetUrl('js/public.js')) ?>"></script>
 </body>

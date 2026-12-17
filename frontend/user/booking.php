@@ -117,7 +117,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } else {
             $conflict = findConflictingBooking($roomId, $checkIn, $checkOut);
             if ($conflict) {
-                $error = 'Duplicate Booking Prevented: Room "' . $conflict['room_name'] . '" is already reserved from ' . formatDate($conflict['check_in']) . ' to ' . formatDate($conflict['check_out']) . ' (Booking #' . $conflict['booking_code'] . '). Please select other dates.';
+                $error = formatConflictMessageForUser($conflict, (int)$userId);
             } else {
                 $refNum    = trim($_POST['reference_number'] ?? '');
                 $notes     = trim($_POST['payment_notes'] ?? '');
@@ -916,8 +916,8 @@ function switchModalChannel(channel) {
   }
 }
 
-// Global data for room availability, room visuals & anti-duplicate schedule checking
-window.ROOM_ACTIVE_BOOKINGS = <?= json_encode($allBookingsMap, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
+// Global data for room availability, room visuals & anti-duplicate schedule checking (other accounts' Booking IDs stripped!)
+window.ROOM_ACTIVE_BOOKINGS = <?= json_encode(sanitizeRoomBookingsForClient($allBookingsMap, (int)$userId), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
 window.BOOKING_ROOMS_DATA = <?= json_encode($roomsClientMap, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
 window.DEFAULT_ROOM_IMG = <?= json_encode($defaultRoomImg, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
 window.TODAY_DATE = "<?= date('Y-m-d') ?>";
@@ -1210,7 +1210,7 @@ function checkRoomScheduleAndConflict() {
       detailsText.innerHTML = 'This room has no upcoming reservations on file. All dates are available for instant booking!';
       chipsContainer.innerHTML = '<span style="font-size:0.8rem;color:#4ade80;"><i class="fa-solid fa-check"></i> 100% Free &amp; Open (Green)</span>';
     } else {
-      const hasMyBooking = bookings.some(b => Number(b.user_id || 0) === Number(window.CURRENT_USER_ID || 0));
+      const hasMyBooking = bookings.some(b => Boolean(b.is_mine));
       const isOccupiedToday = bookings.some(b => b.check_in <= today && b.check_out > today);
       if (hasMyBooking) {
         badgeContainer.innerHTML = '<span class="badge badge-booked-gray"><i class="fa-solid fa-user-check"></i> Your Booking</span>';
@@ -1223,19 +1223,21 @@ function checkRoomScheduleAndConflict() {
         detailsText.innerHTML = 'This room has active bookings by other guests. <strong>Please select dates that do NOT overlap with the red periods below:</strong>';
       }
 
+      const safeEscChip = (v) => (typeof escapeHtml === 'function') ? escapeHtml(v) : String(v ?? '');
       let chips = '';
       bookings.forEach(b => {
-        const isMine = Number(b.user_id || 0) === Number(window.CURRENT_USER_ID || 0);
+        const isMine = Boolean(b.is_mine);
         if (isMine) {
+          const ownCodeLbl = b.booking_code ? ('Your Booking #' + safeEscChip(b.booking_code)) : 'Your Booking';
           chips += `<div style="background:rgba(148,163,184,0.22);border:1px solid rgba(148,163,184,0.55);color:#e2e8f0;border-radius:8px;padding:5px 10px;font-size:0.78rem;display:inline-flex;align-items:center;gap:6px;">
             <i class="fa-solid fa-user-check" style="color:#cbd5e1;"></i>
-            <strong>${b.display_dates}</strong>
-            <span style="opacity:0.85;font-size:0.72rem;">(Your Booking #${b.booking_code})</span>
+            <strong>${safeEscChip(b.display_dates)}</strong>
+            <span style="opacity:0.85;font-size:0.72rem;">(${ownCodeLbl})</span>
           </div>`;
         } else {
           chips += `<div style="background:rgba(239,68,68,0.18);border:1px solid rgba(239,68,68,0.45);color:#fca5a5;border-radius:8px;padding:5px 10px;font-size:0.78rem;display:inline-flex;align-items:center;gap:6px;">
             <i class="fa-solid fa-calendar-xmark" style="color:#f87171;"></i>
-            <strong>${b.display_dates}</strong>
+            <strong>${safeEscChip(b.display_dates)}</strong>
             <span style="opacity:0.75;font-size:0.72rem;">(Booked)</span>
           </div>`;
         }
@@ -1263,7 +1265,11 @@ function checkRoomScheduleAndConflict() {
       if (conflictAlert) {
         const safeEsc = (v) => (typeof escapeHtml === 'function') ? escapeHtml(v) : String(v ?? '');
         conflictAlert.style.display = 'block';
-        conflictDesc.innerHTML = 'Room <strong>' + safeEsc(roomName) + '</strong> is already reserved on <strong>' + safeEsc(conflict.display_dates) + '</strong> (Booking #' + safeEsc(conflict.booking_code) + '). Please pick different dates to prevent duplicate booking.';
+        if (conflict.is_mine && conflict.booking_code) {
+          conflictDesc.innerHTML = 'You already have an active reservation for Room <strong>' + safeEsc(roomName) + '</strong> on <strong>' + safeEsc(conflict.display_dates) + '</strong> (Your Booking #' + safeEsc(conflict.booking_code) + '). Please pick different dates.';
+        } else {
+          conflictDesc.innerHTML = 'Room <strong>' + safeEsc(roomName) + '</strong> is already reserved by another guest on <strong>' + safeEsc(conflict.display_dates) + '</strong>. Please pick different dates to prevent duplicate booking.';
+        }
       }
       checkInInput.style.borderColor = '#ef4444';
       checkOutInput.style.borderColor = '#ef4444';

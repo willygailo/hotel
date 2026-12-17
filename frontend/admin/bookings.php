@@ -28,8 +28,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_payment'])) {
         setFlash('error', 'Invalid security token.');
     } else {
         $payId = (int)($_POST['payment_id'] ?? 0);
-        $act = $_POST['action_type'] ?? ''; // 'verify' or 'reject'
-        $res = processPaymentDecision($payId, $act, $adminId, 'Admin');
+        $act = $_POST['action_type'] ?? ''; // 'verify', 'reject', or 'cancel'
+        $cancelReason = trim((string)($_POST['cancel_reason'] ?? ''));
+        $res = processPaymentDecision($payId, $act, $adminId, 'Admin', $cancelReason);
         setFlash($res['flash_type'], $res['message']);
     }
     header("Location: bookings.php" . $buildBookingsQs());
@@ -79,13 +80,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['override_status'])) {
                         $reason = ($newStat === 'rejected') ? 'Denied by Admin' : 'Cancelled by Admin';
                     }
                     dbExec("UPDATE bookings SET status = ?, cancelled_at = NOW(), cancelled_reason = ? WHERE id = ?", [$newStat, $reason, $bId]);
-                    rejectPendingPaymentsForBooking($bId, "Auto-rejected: booking {$newStat} by Admin");
+                    cancelPaymentsForBooking($bId, $adminId, "Auto-updated: booking {$newStat} by Admin ({$reason})");
                     if ($wasCheckedIn) {
                         releaseRoomOccupancyIfIdle((int)$bk['room_id'], $bId);
                     }
                     auditLog('Admin Denied/Cancelled Booking', 'Admin Module', "Booking #{$bk['booking_code']} marked $newStat. Reason: $reason");
-                    createNotification($bk['user_id'], 'Booking Status Update', "Your reservation #{$bk['booking_code']} was marked $newStat: $reason", 'alert', 'my-bookings.php');
-                    setFlash('warning', "Booking #{$bk['booking_code']} marked as " . strtoupper($newStat) . ".");
+                    createNotification($bk['user_id'], 'Booking Cancelled', "Your reservation #{$bk['booking_code']} was marked " . strtoupper($newStat) . ": $reason", 'alert', 'my-bookings.php');
+                    setFlash('warning', "Booking #{$bk['booking_code']} marked as " . strtoupper($newStat) . ". The room dates are now open for other guests.");
                 } elseif ($newStat === 'checked_in') {
                     $isDormRoom = (!empty($bk['is_dorm']) || strcasecmp((string)($bk['room_type_name'] ?? ''), 'Dormitory') === 0);
                     $inHouseGuest = !$isDormRoom
@@ -193,7 +194,11 @@ $allBookings = dbRows("
            lp.reference_number as reference_number,
            lp.notes as payment_notes,
            lp.amount as paid_amount,
-           lp.created_at as payment_created_at
+           lp.created_at as payment_created_at,
+           lp.verified_at as payment_verified_at,
+           pv.first_name as pay_verifier_fn,
+           pv.last_name as pay_verifier_ln,
+           pv.role as pay_verifier_role
     FROM bookings b 
     JOIN users u ON b.user_id = u.id 
     JOIN rooms r ON b.room_id = r.id 
@@ -207,6 +212,7 @@ $allBookings = dbRows("
             GROUP BY booking_id
         ) pm ON p1.id = pm.max_id
     ) lp ON lp.booking_id = b.id
+    LEFT JOIN users pv ON lp.verified_by = pv.id
     WHERE $whereClause
     ORDER BY b.id DESC
     LIMIT {$perPage} OFFSET {$offset}
@@ -400,6 +406,11 @@ $allBookings = dbRows("
                 <?php else: ?>
                   <?php foreach ($allBookings as $bk): 
                     $acceptorName = trim(($bk['acceptor_fn'] ?? '') . ' ' . ($bk['acceptor_ln'] ?? ''));
+                    $payVerifierName = trim(($bk['pay_verifier_fn'] ?? '') . ' ' . ($bk['pay_verifier_ln'] ?? ''));
+                    $payVerifierRole = (string)($bk['pay_verifier_role'] ?? '');
+                    $payVerifierLabel = $payVerifierName !== ''
+                        ? (($payVerifierRole === 'admin' ? 'Super Admin: ' : 'Frontdesk Staff: ') . $payVerifierName)
+                        : null;
                   ?>
                     <tr>
                       <!-- 1. Booking ID & Submission Time -->
@@ -454,10 +465,28 @@ $allBookings = dbRows("
                             <span class="badge" style="background:#22c55e;color:#fff;font-size:0.68rem;padding:2px 6px;">
                               <i class="fa-solid fa-check"></i> Paid
                             </span>
+                            <?php if ($payVerifierName !== ''): ?>
+                              <?php if ($payVerifierRole === 'admin'): ?>
+                                <span class="badge" style="background:rgba(234,179,8,0.16);color:#fde047;border:1px solid rgba(234,179,8,0.35);font-size:0.64rem;padding:2px 6px;">
+                                  <i class="fa-solid fa-crown"></i> Approved by Admin: <?= h($payVerifierName) ?>
+                                </span>
+                              <?php else: ?>
+                                <span class="badge" style="background:rgba(59,130,246,0.18);color:#60a5fa;border:1px solid rgba(59,130,246,0.4);font-size:0.64rem;padding:2px 6px;">
+                                  <i class="fa-solid fa-user-tie"></i> Approved by Staff: <?= h($payVerifierName) ?>
+                                </span>
+                              <?php endif; ?>
+                            <?php endif; ?>
                           <?php elseif ($bk['payment_status'] === 'pending'): ?>
                             <span class="badge" style="background:#eab308;color:#000;font-size:0.68rem;padding:2px 6px;">
                               <i class="fa-solid fa-clock"></i> Verification Pending
                             </span>
+                          <?php elseif (in_array($bk['payment_status'] ?? '', ['rejected', 'refunded'], true)): ?>
+                            <span class="badge" style="background:rgba(239,68,68,0.2);color:#ef4444;font-size:0.68rem;padding:2px 6px;">
+                              <i class="fa-solid fa-ban"></i> <?= $bk['payment_status'] === 'refunded' ? 'Cancelled / Refunded' : 'Payment Rejected' ?>
+                            </span>
+                            <?php if ($payVerifierName !== ''): ?>
+                              <span style="font-size:0.66rem;color:#fca5a5;">by <?= h(($payVerifierRole === 'admin' ? 'Admin ' : 'Staff ') . $payVerifierName) ?></span>
+                            <?php endif; ?>
                           <?php else: ?>
                             <span class="badge" style="background:rgba(239,68,68,0.2);color:#ef4444;font-size:0.68rem;padding:2px 6px;">
                               <i class="fa-solid fa-circle-exclamation"></i> Unpaid
@@ -490,7 +519,9 @@ $allBookings = dbRows("
                               "payment_status" => $bk["payment_status"] ?? "pending",
                               "payment_id" => $bk["payment_id"],
                               "notes" => $bk["payment_notes"] ?: "No notes provided.",
-                              "paid_at" => !empty($bk["payment_created_at"]) ? formatDate($bk["payment_created_at"], "M d, Y \a\t h:i:s A") : "N/A"
+                              "paid_at" => !empty($bk["payment_created_at"]) ? formatDate($bk["payment_created_at"], "M d, Y \a\t h:i:s A") : "N/A",
+                              "verified_by" => $payVerifierLabel,
+                              "verified_at" => !empty($bk["payment_verified_at"]) ? formatDate($bk["payment_verified_at"], "M d, Y \a\t h:i A") : null
                             ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>)' style="padding:3px 8px;font-size:0.72rem;margin-top:4px;display:inline-flex;align-items:center;gap:5px;background:linear-gradient(135deg,var(--gold),#eab308);color:#000;font-weight:700;border:none;box-shadow:0 2px 8px rgba(201,168,76,0.25);">
                               <i class="fa-solid fa-receipt"></i> View Receipt
                             </button>
@@ -555,6 +586,8 @@ $allBookings = dbRows("
                             "payment_status" => $bk["payment_status"] ?? "unpaid",
                             "payment_method" => strtoupper($bk["payment_method"] ?? "N/A"),
                             "payment_created_at" => !empty($bk["payment_created_at"]) ? formatDate($bk["payment_created_at"], "M d, Y \a\t h:i:s A") : null,
+                            "payment_verifier" => $payVerifierLabel,
+                            "payment_verified_at" => !empty($bk["payment_verified_at"]) ? formatDate($bk["payment_verified_at"], "M d, Y \a\t h:i A") : null,
                             "proof_url" => !empty($bk["proof_image"]) ? getUploadUrl($bk["proof_image"]) : null,
                             "reference_number" => $bk["reference_number"] ?? null,
                             "total_amount" => formatCurrency($bk["total_amount"])
@@ -809,6 +842,7 @@ function openBookingTimeline(data) {
         </div>
         ${data.reference_number ? `<div style="font-size:0.78rem;color:#facc15;margin-top:2px;">Reference #: <code>${safeEsc(data.reference_number)}</code></div>` : ''}
         <div style="font-size:0.78rem;color:#cbd5e1;margin-top:2px;">Status: <span style="text-transform:uppercase;">${safeEsc(data.payment_status)}</span></div>
+        ${data.payment_verifier ? `<div style="font-size:0.78rem;color:#60a5fa;margin-top:3px;"><i class="fa-solid fa-user-check"></i> Processed by <strong>${safeEsc(data.payment_verifier)}</strong>${data.payment_verified_at ? ' (' + safeEsc(data.payment_verified_at) + ')' : ''}</div>` : ''}
         ${proofHtml}
       </div>
     `;
@@ -925,8 +959,21 @@ function openReceiptInspector(data) {
   // Toggle action form vs status notice without destroying the form DOM
   const formEl = document.getElementById('inspectorActionForm');
   const noticeEl = document.getElementById('inspectorStatusNotice');
+  const safeEsc = (v) => (typeof escapeHtml === 'function')
+    ? escapeHtml(v)
+    : String(v ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
   if (data.payment_status === 'verified') {
-    noticeEl.innerHTML = '<i class="fa-solid fa-circle-check"></i> This payment is already verified and confirmed.';
+    const verHtml = data.verified_by
+      ? '<div style="margin-top:6px;font-size:0.8rem;color:#fde047;"><i class="fa-solid fa-user-check"></i> Approved by ' + safeEsc(data.verified_by) + (data.verified_at ? ' (' + safeEsc(data.verified_at) + ')' : '') + '</div>'
+      : '';
+    noticeEl.innerHTML = '<i class="fa-solid fa-circle-check"></i> This payment is already verified and confirmed.' + verHtml;
+    noticeEl.style.display = 'block';
+    formEl.style.display = 'none';
+  } else if (data.payment_status === 'rejected' || data.payment_status === 'refunded') {
+    const verHtml = data.verified_by
+      ? '<div style="margin-top:6px;font-size:0.8rem;color:#fca5a5;"><i class="fa-solid fa-user-check"></i> Processed by ' + safeEsc(data.verified_by) + (data.verified_at ? ' (' + safeEsc(data.verified_at) + ')' : '') + '</div>'
+      : '';
+    noticeEl.innerHTML = '<i class="fa-solid fa-ban"></i> This payment was ' + safeEsc(data.payment_status === 'refunded' ? 'CANCELLED / REFUNDED' : 'REJECTED') + '.' + verHtml;
     noticeEl.style.display = 'block';
     formEl.style.display = 'none';
   } else if (!data.payment_id) {

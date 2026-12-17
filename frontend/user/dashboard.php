@@ -146,7 +146,7 @@ $defaultRoomImg = ASSETS_URL . '/images/rooms/default-room.jpg';
                   </tr>
                 <?php else: ?>
                   <?php foreach ($recentBookings as $b): ?>
-                    <tr>
+                    <tr data-booking-id="<?= (int)$b['id'] ?>" data-booking-status="<?= h($b['status']) ?>">
                       <td><strong><?= h($b['booking_code']) ?></strong></td>
                       <td>
                         <div class="booking-room-cell">
@@ -161,7 +161,14 @@ $defaultRoomImg = ASSETS_URL . '/images/rooms/default-room.jpg';
                       </td>
                       <td><?= formatDate($b['check_in']) ?> - <?= formatDate($b['check_out']) ?></td>
                       <td style="color:var(--gold);font-weight:600;"><?= formatCurrency($b['total_amount']) ?></td>
-                      <td><?= statusBadge($b['status']) ?></td>
+                      <td data-booking-status-slot>
+                        <?= statusBadge($b['status']) ?>
+                        <?php if (in_array($b['status'], ['cancelled', 'rejected'], true) && !empty($b['cancelled_reason'])): ?>
+                          <div style="font-size:0.72rem;color:#fca5a5;margin-top:4px;max-width:210px;line-height:1.35;">
+                            <?= h($b['cancelled_reason']) ?>
+                          </div>
+                        <?php endif; ?>
+                      </td>
                       <td>
                         <a href="booking-detail.php?id=<?= $b['id'] ?>" class="btn btn-ghost btn-sm">Details</a>
                       </td>
@@ -181,7 +188,7 @@ $defaultRoomImg = ASSETS_URL . '/images/rooms/default-room.jpg';
               </div>
             <?php else: ?>
               <?php foreach ($recentBookings as $b): ?>
-                <div class="booking-mobile-card">
+                <div class="booking-mobile-card" data-booking-id="<?= (int)$b['id'] ?>" data-booking-status="<?= h($b['status']) ?>">
                   <div class="bmc-header">
                     <div style="display:flex;align-items:center;gap:10px;min-width:0;">
                       <img src="<?= h(roomThumbUrl($b['thumbnail'] ?? null)) ?>"
@@ -197,8 +204,13 @@ $defaultRoomImg = ASSETS_URL . '/images/rooms/default-room.jpg';
                         </div>
                       </div>
                     </div>
-                    <div>
+                    <div data-booking-status-slot style="text-align:right;">
                       <?= statusBadge($b['status']) ?>
+                      <?php if (in_array($b['status'], ['cancelled', 'rejected'], true) && !empty($b['cancelled_reason'])): ?>
+                        <div style="font-size:0.7rem;color:#fca5a5;margin-top:4px;max-width:160px;line-height:1.3;">
+                          <?= h($b['cancelled_reason']) ?>
+                        </div>
+                      <?php endif; ?>
                     </div>
                   </div>
 

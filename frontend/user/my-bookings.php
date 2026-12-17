@@ -110,7 +110,7 @@ $defaultRoomImg = ASSETS_URL . '/images/rooms/default-room.jpg';
                   </tr>
                 <?php else: ?>
                   <?php foreach ($bookings as $b): ?>
-                    <tr>
+                    <tr data-booking-id="<?= (int)$b['id'] ?>" data-booking-status="<?= h($b['status']) ?>">
                       <td class="col-nowrap"><strong><?= h($b['booking_code']) ?></strong></td>
                       <td>
                         <div class="booking-room-cell">
@@ -155,30 +155,37 @@ $defaultRoomImg = ASSETS_URL . '/images/rooms/default-room.jpg';
                           <?php endif; ?>
                         </div>
                       </td>
-                      <td class="col-nowrap"><?= statusBadge($b['status']) ?></td>
+                      <td class="col-nowrap" data-booking-status-slot>
+                        <?= statusBadge($b['status']) ?>
+                        <?php if (in_array($b['status'], ['cancelled', 'rejected'], true) && !empty($b['cancelled_reason'])): ?>
+                          <div style="font-size:0.72rem;color:#fca5a5;margin-top:4px;max-width:220px;white-space:normal;line-height:1.35;">
+                            <?= h($b['cancelled_reason']) ?>
+                          </div>
+                        <?php endif; ?>
+                      </td>
                       <td class="col-nowrap">
                         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
                           <a href="booking-detail.php?id=<?= $b['id'] ?>" class="btn btn-ghost btn-sm" title="View Booking Voucher">
                             <i class="fa-solid fa-file-invoice"></i> Voucher
                           </a>
                           <?php if (in_array($b['status'], ['confirmed', 'checked_in', 'checked_out'])): ?>
-                            <a href="reviews.php?booking_id=<?= $b['id'] ?>" class="btn btn-gold btn-sm" title="Rate this Stay">
+                            <a href="reviews.php?booking_id=<?= $b['id'] ?>" class="btn btn-gold btn-sm" title="Rate this Stay" data-hide-on-cancel>
                               <i class="fa-solid fa-star"></i> Rate Stay
                             </a>
                           <?php endif; ?>
                           <?php if ($b['status'] === 'pending'): ?>
                             <?php if (in_array($b['latest_payment_status'] ?? '', ['pending', 'verified'], true)): ?>
-                              <a href="payment-history.php" class="btn btn-ghost btn-sm" title="View Submitted Payment Receipt" style="border:1px solid rgba(234,179,8,0.35);color:#fde047;">
+                              <a href="payment-history.php" class="btn btn-ghost btn-sm" title="View Submitted Payment Receipt" style="border:1px solid rgba(234,179,8,0.35);color:#fde047;" data-hide-on-cancel>
                                 <i class="fa-solid fa-hourglass-half"></i> Payment Pending
                               </a>
                             <?php else: ?>
-                              <a href="payment.php?booking_id=<?= $b['id'] ?>" class="btn btn-gold btn-sm">
+                              <a href="payment.php?booking_id=<?= $b['id'] ?>" class="btn btn-gold btn-sm" data-hide-on-cancel>
                                 <i class="fa-solid fa-credit-card"></i> Pay Now
                               </a>
                             <?php endif; ?>
                           <?php endif; ?>
                           <?php if ($b['status'] === 'pending'): ?>
-                            <form action="" method="POST" onsubmit="return confirm('Cancel this pending booking?')">
+                            <form action="" method="POST" onsubmit="return confirm('Cancel this pending booking?')" data-hide-on-cancel>
                               <?= csrfField() ?>
                               <input type="hidden" name="booking_id" value="<?= $b['id'] ?>">
                               <input type="hidden" name="cancel_booking" value="1">
@@ -203,7 +210,7 @@ $defaultRoomImg = ASSETS_URL . '/images/rooms/default-room.jpg';
               </div>
             <?php else: ?>
               <?php foreach ($bookings as $b): ?>
-                <div class="booking-mobile-card">
+                <div class="booking-mobile-card" data-booking-id="<?= (int)$b['id'] ?>" data-booking-status="<?= h($b['status']) ?>">
                   <div class="bmc-header">
                     <div>
                       <div class="bmc-code"><?= h($b['booking_code']) ?></div>
@@ -211,8 +218,13 @@ $defaultRoomImg = ASSETS_URL . '/images/rooms/default-room.jpg';
                         <?= $b['nights'] ?> night(s) stay
                       </div>
                     </div>
-                    <div>
+                    <div data-booking-status-slot style="text-align:right;">
                       <?= statusBadge($b['status']) ?>
+                      <?php if (in_array($b['status'], ['cancelled', 'rejected'], true) && !empty($b['cancelled_reason'])): ?>
+                        <div style="font-size:0.7rem;color:#fca5a5;margin-top:4px;max-width:170px;line-height:1.3;">
+                          <?= h($b['cancelled_reason']) ?>
+                        </div>
+                      <?php endif; ?>
                     </div>
                   </div>
 
@@ -266,25 +278,25 @@ $defaultRoomImg = ASSETS_URL . '/images/rooms/default-room.jpg';
                     </a>
 
                     <?php if (in_array($b['status'], ['confirmed', 'checked_in', 'checked_out'])): ?>
-                      <a href="reviews.php?booking_id=<?= $b['id'] ?>" class="btn btn-gold btn-sm">
+                      <a href="reviews.php?booking_id=<?= $b['id'] ?>" class="btn btn-gold btn-sm" data-hide-on-cancel>
                         <i class="fa-solid fa-star"></i> Rate Stay
                       </a>
                     <?php endif; ?>
 
                     <?php if ($b['status'] === 'pending'): ?>
                       <?php if (in_array($b['latest_payment_status'] ?? '', ['pending', 'verified'], true)): ?>
-                        <a href="payment-history.php" class="btn btn-ghost btn-sm" style="border:1px solid rgba(234,179,8,0.35);color:#fde047;">
+                        <a href="payment-history.php" class="btn btn-ghost btn-sm" style="border:1px solid rgba(234,179,8,0.35);color:#fde047;" data-hide-on-cancel>
                           <i class="fa-solid fa-hourglass-half"></i> Payment Pending
                         </a>
                       <?php else: ?>
-                        <a href="payment.php?booking_id=<?= $b['id'] ?>" class="btn btn-gold btn-sm">
+                        <a href="payment.php?booking_id=<?= $b['id'] ?>" class="btn btn-gold btn-sm" data-hide-on-cancel>
                           <i class="fa-solid fa-credit-card"></i> Pay Now
                         </a>
                       <?php endif; ?>
                     <?php endif; ?>
 
                     <?php if ($b['status'] === 'pending'): ?>
-                      <form action="" method="POST" onsubmit="return confirm('Cancel this pending booking?')">
+                      <form action="" method="POST" onsubmit="return confirm('Cancel this pending booking?')" data-hide-on-cancel>
                         <?= csrfField() ?>
                         <input type="hidden" name="booking_id" value="<?= $b['id'] ?>">
                         <input type="hidden" name="cancel_booking" value="1">

@@ -107,13 +107,7 @@ class RoomService
         }
 
         $formatted = $this->formatRoom($row, $row['status'] !== 'maintenance');
-        $formatted['active_bookings'] = array_map(static function (array $b): array {
-            return [
-                'check_in'  => $b['check_in'],
-                'check_out' => $b['check_out'],
-                'status'    => $b['status'],
-            ];
-        }, \getRoomActiveBookings($roomId));
+        $formatted['active_bookings'] = \formatPublicRoomBookings(\getRoomActiveBookings($roomId));
 
         return $formatted;
     }

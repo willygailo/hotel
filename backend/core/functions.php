@@ -81,7 +81,7 @@ function isBookingStayExpired(string $checkOutDate, ?string $checkOutTime = null
 
 // ---- Find specific conflicting booking (if any) ----
 function findConflictingBooking(int $roomId, string $checkIn, string $checkOut, ?int $excludeBookingId = null): ?array {
-    $sql = "SELECT b.id, b.booking_code, b.room_id, b.check_in, b.check_out, b.status, r.name as room_name, r.room_number
+    $sql = "SELECT b.id, b.user_id, b.booking_code, b.room_id, b.check_in, b.check_out, b.status, r.name as room_name, r.room_number
             FROM bookings b
             JOIN rooms r ON b.room_id = r.id
             WHERE b.room_id = ? 
@@ -103,15 +103,17 @@ function isRoomAvailable(int $roomId, string $checkIn, string $checkOut, ?int $e
 
 // ---- Get active future/current bookings for a specific room ----
 function getRoomActiveBookings(int $roomId, ?int $excludeBookingId = null): array {
-    $sql = "SELECT id, user_id, booking_code, check_in, check_out, status, nights
-            FROM bookings
-            WHERE room_id = ?
-              AND status NOT IN ('cancelled', 'rejected', 'checked_out')
-              AND check_out >= CURDATE()
-            ORDER BY check_in ASC";
+    $sql = "SELECT b.id, b.user_id, b.booking_code, b.check_in, b.check_out, b.status, b.nights,
+                   u.first_name AS guest_first_name, u.last_name AS guest_last_name
+            FROM bookings b
+            LEFT JOIN users u ON b.user_id = u.id
+            WHERE b.room_id = ?
+              AND b.status NOT IN ('cancelled', 'rejected', 'checked_out')
+              AND b.check_out >= CURDATE()
+            ORDER BY b.check_in ASC";
     $params = [$roomId];
     if ($excludeBookingId) {
-        $sql .= " AND id != ?";
+        $sql .= " AND b.id != ?";
         $params[] = $excludeBookingId;
     }
     $rows = dbRows($sql, $params);
@@ -122,6 +124,7 @@ function getRoomActiveBookings(int $roomId, ?int $excludeBookingId = null): arra
         if (isBookingStayExpired((string)$r['check_out'], $checkOutTime, $nowTs)) {
             continue;
         }
+        $r['guest_name'] = trim(((string)($r['guest_first_name'] ?? '')) . ' ' . ((string)($r['guest_last_name'] ?? ''))) ?: 'Guest';
         $r['display_dates'] = formatDate($r['check_in'], 'M d, Y') . ' — ' . formatDate($r['check_out'], 'M d, Y');
         $active[] = $r;
     }
@@ -130,8 +133,10 @@ function getRoomActiveBookings(int $roomId, ?int $excludeBookingId = null): arra
 
 // ---- Get active bookings map for all rooms (indexed by room_id) ----
 function getAllRoomsActiveBookingsMap(): array {
-    $rows = dbRows("SELECT b.id, b.user_id, b.room_id, b.booking_code, b.check_in, b.check_out, b.status, b.nights
+    $rows = dbRows("SELECT b.id, b.user_id, b.room_id, b.booking_code, b.check_in, b.check_out, b.status, b.nights,
+                           u.first_name AS guest_first_name, u.last_name AS guest_last_name
                     FROM bookings b
+                    LEFT JOIN users u ON b.user_id = u.id
                     WHERE b.status NOT IN ('cancelled', 'rejected', 'checked_out')
                       AND b.check_out >= CURDATE()
                     ORDER BY b.check_in ASC");
@@ -146,10 +151,89 @@ function getAllRoomsActiveBookingsMap(): array {
         if (!isset($map[$rid])) {
             $map[$rid] = [];
         }
+        $r['guest_name'] = trim(((string)($r['guest_first_name'] ?? '')) . ' ' . ((string)($r['guest_last_name'] ?? ''))) ?: 'Guest';
         $r['display_dates'] = formatDate($r['check_in'], 'M d, Y') . ' — ' . formatDate($r['check_out'], 'M d, Y');
         $map[$rid][] = $r;
     }
     return $map;
+}
+
+// ---- Public-safe booking schedule serializer (NO Booking ID, user_id, email, or phone) ----
+function formatPublicRoomBookings(array $bookings): array {
+    $statusLabels = [
+        'pending'    => 'Pending Approval',
+        'confirmed'  => 'Confirmed',
+        'checked_in' => 'Currently Checked In',
+    ];
+    $out = [];
+    foreach ($bookings as $b) {
+        $guestName = trim((string)($b['guest_name'] ?? ''));
+        if ($guestName === '') {
+            $guestName = trim(((string)($b['guest_first_name'] ?? '')) . ' ' . ((string)($b['guest_last_name'] ?? '')));
+        }
+        if ($guestName === '') {
+            $guestName = 'Hotel Guest';
+        }
+        $checkIn  = (string)($b['check_in'] ?? '');
+        $checkOut = (string)($b['check_out'] ?? '');
+        $status   = (string)($b['status'] ?? 'pending');
+        $nights   = isset($b['nights']) ? max(1, (int)$b['nights']) : (($checkIn !== '' && $checkOut !== '') ? calculateNights($checkIn, $checkOut) : 1);
+
+        $out[] = [
+            'guest_name'      => $guestName,
+            'check_in'        => $checkIn,
+            'check_out'       => $checkOut,
+            'check_in_label'  => $checkIn !== '' ? formatDate($checkIn, 'M d, Y') : '',
+            'check_out_label' => $checkOut !== '' ? formatDate($checkOut, 'M d, Y') : '',
+            'display_dates'   => ($checkIn !== '' && $checkOut !== '') ? (formatDate($checkIn, 'M d, Y') . ' — ' . formatDate($checkOut, 'M d, Y')) : '',
+            'nights'          => $nights,
+            'status'          => $status,
+            'status_label'    => $statusLabels[$status] ?? ucfirst($status),
+        ];
+    }
+    return $out;
+}
+
+// ---- Client-safe room bookings map for logged-in user booking page (strips other accounts' Booking IDs) ----
+function sanitizeRoomBookingsForClient(array $allBookingsMap, int $viewerUserId): array {
+    $sanitized = [];
+    foreach ($allBookingsMap as $roomId => $bookings) {
+        $roomList = [];
+        foreach ($bookings as $b) {
+            $isMine = ($viewerUserId > 0 && (int)($b['user_id'] ?? 0) === $viewerUserId);
+            $checkIn  = (string)($b['check_in'] ?? '');
+            $checkOut = (string)($b['check_out'] ?? '');
+            $displayDates = (string)($b['display_dates'] ?? (($checkIn !== '' && $checkOut !== '') ? (formatDate($checkIn, 'M d, Y') . ' — ' . formatDate($checkOut, 'M d, Y')) : ''));
+            $entry = [
+                'is_mine'       => $isMine,
+                'check_in'      => $checkIn,
+                'check_out'     => $checkOut,
+                'display_dates' => $displayDates,
+                'status'        => (string)($b['status'] ?? 'pending'),
+                'nights'        => max(1, (int)($b['nights'] ?? 1)),
+            ];
+            if ($isMine && !empty($b['booking_code'])) {
+                $entry['booking_code'] = (string)$b['booking_code'];
+            }
+            $roomList[] = $entry;
+        }
+        $sanitized[$roomId] = $roomList;
+    }
+    return $sanitized;
+}
+
+// ---- Conflict error message helper that NEVER exposes another account's Booking ID ----
+function formatConflictMessageForUser(array $conflict, int $viewerUserId): string {
+    $roomName = (string)($conflict['room_name'] ?? 'Selected Room');
+    $from     = !empty($conflict['check_in']) ? formatDate((string)$conflict['check_in']) : '';
+    $to       = !empty($conflict['check_out']) ? formatDate((string)$conflict['check_out']) : '';
+    $isMine   = ($viewerUserId > 0 && (int)($conflict['user_id'] ?? 0) === $viewerUserId);
+
+    if ($isMine && !empty($conflict['booking_code'])) {
+        return 'Duplicate Booking Prevented: You already have a reservation for Room "' . $roomName . '" from ' . $from . ' to ' . $to . ' (Your Booking #' . $conflict['booking_code'] . '). Please select other dates.';
+    }
+
+    return 'Duplicate Booking Prevented: Room "' . $roomName . '" is already reserved by another guest from ' . $from . ' to ' . $to . '. Please select other dates.';
 }
 
 // ---- Determine real-time occupancy and booking status of a room (Gray = Your Booking, Red = Booked by Others, Green = Available) ----
@@ -266,6 +350,7 @@ function statusBadge(string $status): string {
         'checked_out' => ['badge-secondary','Checked Out'],
         'cancelled'   => ['badge-danger',   'Cancelled'],
         'rejected'    => ['badge-danger',   'Rejected'],
+        'refunded'    => ['badge-danger',   'Cancelled / Refunded'],
         'verified'    => ['badge-success',  'Verified'],
         'available'   => ['badge-success',  'Available'],
         'occupied'    => ['badge-danger',   'Occupied'],
@@ -960,9 +1045,23 @@ function calculateStayQuote(
 }
 
 // ---- Auto-reject dangling pending payments when a parent booking is cancelled or declined ----
-function rejectPendingPaymentsForBooking(int $bookingId, string $reasonNote = 'Parent booking was cancelled or declined'): int {
+function rejectPendingPaymentsForBooking(int $bookingId, string $reasonNote = 'Parent booking was cancelled or declined', ?int $actorId = null): int {
     if ($bookingId <= 0 || !function_exists('dbExec')) {
         return 0;
+    }
+    if ($actorId !== null && $actorId > 0) {
+        return dbExec(
+            "UPDATE payments
+             SET status = 'rejected',
+                 verified_by = ?,
+                 verified_at = NOW(),
+                 notes = CASE
+                     WHEN notes IS NULL OR notes = '' THEN ?
+                     ELSE CONCAT(notes, ' | ', ?)
+                 END
+             WHERE booking_id = ? AND status = 'pending'",
+            [$actorId, $reasonNote, $reasonNote, $bookingId]
+        );
     }
     return dbExec(
         "UPDATE payments
@@ -976,9 +1075,30 @@ function rejectPendingPaymentsForBooking(int $bookingId, string $reasonNote = 'P
     );
 }
 
-// ---- Atomic payment verification / rejection shared by Admin & Staff ----
-function processPaymentDecision(int $payId, string $decision, int $actorId, string $actorContext = 'Admin'): array {
-    if (!in_array($decision, ['verify', 'reject'], true)) {
+// ---- Sync all payments on a cancelled/rejected booking (pending -> rejected, verified -> refunded) ----
+function cancelPaymentsForBooking(int $bookingId, int $actorId, string $reasonNote = 'Booking cancelled'): int {
+    if ($bookingId <= 0 || !function_exists('dbExec')) {
+        return 0;
+    }
+    $count = rejectPendingPaymentsForBooking($bookingId, $reasonNote, $actorId);
+    $count += dbExec(
+        "UPDATE payments
+         SET status = 'refunded',
+             verified_by = ?,
+             verified_at = NOW(),
+             notes = CASE
+                 WHEN notes IS NULL OR notes = '' THEN ?
+                 ELSE CONCAT(notes, ' | ', ?)
+             END
+         WHERE booking_id = ? AND status = 'verified'",
+        [$actorId, $reasonNote, $reasonNote, $bookingId]
+    );
+    return $count;
+}
+
+// ---- Atomic payment verification / rejection / cancellation shared by Admin & Staff ----
+function processPaymentDecision(int $payId, string $decision, int $actorId, string $actorContext = 'Admin', string $reason = ''): array {
+    if (!in_array($decision, ['verify', 'reject', 'cancel'], true)) {
         return ['ok' => false, 'flash_type' => 'error', 'message' => 'Invalid payment action requested.'];
     }
 
@@ -992,9 +1112,11 @@ function processPaymentDecision(int $payId, string $decision, int $actorId, stri
         $pay = dbRow("
             SELECT p.*, b.booking_code, b.status AS booking_status,
                    b.room_id, b.check_in, b.check_out,
+                   r.name AS room_name, r.room_number,
                    v.first_name AS verifier_first_name, v.last_name AS verifier_last_name, v.role AS verifier_role
             FROM payments p
             JOIN bookings b ON p.booking_id = b.id
+            JOIN rooms r ON b.room_id = r.id
             LEFT JOIN users v ON p.verified_by = v.id
             WHERE p.id = ?
             FOR UPDATE
@@ -1005,27 +1127,31 @@ function processPaymentDecision(int $payId, string $decision, int $actorId, stri
             return ['ok' => false, 'flash_type' => 'error', 'message' => 'Payment record not found.'];
         }
 
+        $actorRow = dbRow("SELECT first_name, last_name, role FROM users WHERE id = ? LIMIT 1", [$actorId]);
+        $actorName = $actorRow ? trim(((string)($actorRow['first_name'] ?? '')) . ' ' . ((string)($actorRow['last_name'] ?? ''))) : '';
+        $isAdminActor = ($actorRow ? (($actorRow['role'] ?? '') === 'admin') : (stripos($actorContext, 'admin') !== false));
+        $actorRoleLabel = $isAdminActor ? 'Super Admin' : 'Frontdesk Staff';
+        $actorDisplay = $actorName !== '' ? "{$actorRoleLabel} ({$actorName})" : $actorRoleLabel;
+        $moduleTag = $isAdminActor ? 'Admin Module' : 'Staff Finance';
+        $actorTitle = $isAdminActor ? 'Administration' : 'the Frontdesk team';
+        $actorShort = $actorName !== '' ? "{$actorRoleLabel} {$actorName} (#{$actorId})" : ($isAdminActor ? "Admin #$actorId" : "Staff #$actorId");
+
         $vName = !empty($pay['verifier_first_name'])
             ? trim($pay['verifier_first_name'] . ' ' . ($pay['verifier_last_name'] ?? ''))
             : 'Staff/Admin';
         $vRole = (($pay['verifier_role'] ?? '') === 'admin') ? 'Super Admin' : 'Frontdesk Staff';
 
-        if ($pay['status'] === 'verified') {
-            if ($startedTx && $pdo->inTransaction()) $pdo->rollBack();
-            $when = !empty($pay['verified_at']) ? formatDate($pay['verified_at'], 'M d, Y h:i A') : 'earlier';
-            return [
-                'ok' => true,
-                'flash_type' => 'info',
-                'message' => "Already Verified: Payment #$payId for Booking #{$pay['booking_code']} was already approved by $vRole ($vName) on $when. Automatically synchronized!"
-            ];
-        }
-
-        $isAdminActor = (stripos($actorContext, 'admin') !== false);
-        $moduleTag = $isAdminActor ? 'Admin Module' : 'Staff Finance';
-        $actorTitle = $isAdminActor ? 'Administration' : 'the Frontdesk team';
-        $actorShort = $isAdminActor ? "Admin #$actorId" : "Staff #$actorId";
-
         if ($decision === 'verify') {
+            if ($pay['status'] === 'verified') {
+                if ($startedTx && $pdo->inTransaction()) $pdo->rollBack();
+                $when = !empty($pay['verified_at']) ? formatDate($pay['verified_at'], 'M d, Y h:i A') : 'earlier';
+                return [
+                    'ok' => true,
+                    'flash_type' => 'info',
+                    'message' => "Already Verified: Payment #$payId for Booking #{$pay['booking_code']} was already approved by $vRole ($vName) on $when. Automatically synchronized!"
+                ];
+            }
+
             if (in_array($pay['booking_status'], ['cancelled', 'rejected'], true)) {
                 if ($startedTx && $pdo->inTransaction()) $pdo->rollBack();
                 return [
@@ -1054,7 +1180,7 @@ function processPaymentDecision(int $payId, string $decision, int $actorId, stri
             createNotification(
                 (int)$pay['user_id'],
                 $isAdminActor ? 'Payment Verified & Booking Confirmed' : 'Payment Verified by Staff',
-                "Your payment for Booking #{$pay['booking_code']} has been verified by $actorTitle.",
+                "Your payment for Booking #{$pay['booking_code']} has been verified by {$actorDisplay}.",
                 'payment',
                 'my-bookings.php'
             );
@@ -1066,38 +1192,136 @@ function processPaymentDecision(int $payId, string $decision, int $actorId, stri
             return [
                 'ok' => true,
                 'flash_type' => 'success',
-                'message' => "Payment for Booking #{$pay['booking_code']} verified and confirmed successfully."
+                'message' => "Payment for Booking #{$pay['booking_code']} verified and confirmed successfully by {$actorDisplay}."
             ];
         }
 
-        if ($pay['status'] === 'rejected') {
+        // ---- Reject (pending payment) OR Cancel (pending/verified payment) ----
+        $cleanReason = trim($reason);
+        $wasVerified = ($pay['status'] === 'verified');
+
+        if ($decision === 'reject' && $wasVerified) {
+            if ($startedTx && $pdo->inTransaction()) $pdo->rollBack();
+            $when = !empty($pay['verified_at']) ? formatDate($pay['verified_at'], 'M d, Y h:i A') : 'earlier';
+            return [
+                'ok' => true,
+                'flash_type' => 'info',
+                'message' => "Already Verified: Payment #$payId for Booking #{$pay['booking_code']} was already approved by $vRole ($vName) on $when. Use Cancel Payment if you need to cancel the booking."
+            ];
+        }
+
+        if ($decision === 'cancel' && $pay['booking_status'] === 'checked_out') {
+            if ($startedTx && $pdo->inTransaction()) $pdo->rollBack();
+            return [
+                'ok' => false,
+                'flash_type' => 'error',
+                'message' => "Cannot cancel Payment #$payId: Booking #{$pay['booking_code']} has already checked out."
+            ];
+        }
+
+        if (in_array($pay['status'], ['rejected', 'refunded'], true)) {
             if ($startedTx && $pdo->inTransaction()) $pdo->rollBack();
             return [
                 'ok' => true,
                 'flash_type' => 'info',
-                'message' => "Payment #$payId for Booking #{$pay['booking_code']} is already marked as rejected."
+                'message' => "Payment #$payId for Booking #{$pay['booking_code']} is already marked as " . strtoupper((string)$pay['status']) . "."
             ];
         }
 
-        dbExec("UPDATE payments SET status = 'rejected' WHERE id = ?", [$payId]);
+        $targetPayStatus = $wasVerified ? 'refunded' : 'rejected';
+        $cancelReason = $cleanReason !== ''
+            ? $cleanReason
+            : ($wasVerified ? "Payment & booking cancelled by {$actorDisplay}" : "Payment rejected & booking cancelled by {$actorDisplay}");
+        $noteEntry = ($wasVerified ? "Cancelled by {$actorDisplay}: " : "Rejected by {$actorDisplay}: ") . $cancelReason;
+
+        dbExec(
+            "UPDATE payments
+             SET status = ?,
+                 verified_by = ?,
+                 verified_at = NOW(),
+                 notes = CASE
+                     WHEN notes IS NULL OR notes = '' THEN ?
+                     ELSE CONCAT(notes, ' | ', ?)
+                 END
+             WHERE id = ?",
+            [$targetPayStatus, $actorId, $noteEntry, $noteEntry, $payId]
+        );
+
+        // Check whether any OTHER verified payment remains for this booking (e.g. extra bed payment vs base stay)
+        $otherVerified = dbRow(
+            "SELECT id FROM payments WHERE booking_id = ? AND id != ? AND status = 'verified' LIMIT 1",
+            [(int)$pay['booking_id'], $payId]
+        );
+
+        $bookingCancelled = false;
+        if (($decision === 'cancel' || !$otherVerified) && in_array($pay['booking_status'], ['pending', 'confirmed', 'checked_in'], true)) {
+            $wasCheckedIn = ($pay['booking_status'] === 'checked_in');
+            dbExec(
+                "UPDATE bookings
+                 SET status = 'cancelled',
+                     cancelled_at = NOW(),
+                     cancelled_reason = ?
+                 WHERE id = ? AND status IN ('pending', 'confirmed', 'checked_in')",
+                [$cancelReason, (int)$pay['booking_id']]
+            );
+            // Also clean up any other pending/verified payments if full booking cancel
+            if ($decision === 'cancel') {
+                dbExec(
+                    "UPDATE payments
+                     SET status = CASE WHEN status = 'verified' THEN 'refunded' ELSE 'rejected' END,
+                         verified_by = ?,
+                         verified_at = NOW(),
+                         notes = CASE
+                             WHEN notes IS NULL OR notes = '' THEN ?
+                             ELSE CONCAT(notes, ' | ', ?)
+                         END
+                     WHERE booking_id = ? AND id != ? AND status IN ('pending', 'verified')",
+                    [$actorId, $noteEntry, $noteEntry, (int)$pay['booking_id'], $payId]
+                );
+            }
+            if ($wasCheckedIn) {
+                releaseRoomOccupancyIfIdle((int)$pay['room_id'], (int)$pay['booking_id']);
+            }
+            $bookingCancelled = true;
+        }
+
         if ($startedTx && $pdo->inTransaction()) $pdo->commit();
 
-        createNotification(
-            (int)$pay['user_id'],
-            'Payment Receipt Rejected',
-            "There was a problem verifying your receipt for Booking #{$pay['booking_code']}. Please contact the Frontdesk or submit a clear copy.",
-            'alert',
-            'payment-history.php'
-        );
+        $dateRangeLabel = formatDate($pay['check_in'], 'M d, Y') . ' – ' . formatDate($pay['check_out'], 'M d, Y');
+        if ($bookingCancelled) {
+            createNotification(
+                (int)$pay['user_id'],
+                'Booking & Payment Cancelled',
+                "Your booking #{$pay['booking_code']} ({$pay['room_name']}, {$dateRangeLabel}) was cancelled by {$actorDisplay}. Reason: {$cancelReason}",
+                'alert',
+                'my-bookings.php'
+            );
+        } else {
+            createNotification(
+                (int)$pay['user_id'],
+                'Payment Receipt Rejected',
+                "Your receipt for Booking #{$pay['booking_code']} was rejected by {$actorDisplay}. Reason: {$cancelReason}",
+                'alert',
+                'payment-history.php'
+            );
+        }
+
+        $auditAction = $wasVerified
+            ? ($isAdminActor ? 'Cancelled Payment & Booking' : 'Staff Cancelled Payment & Booking')
+            : ($isAdminActor ? 'Rejected Payment & Cancelled Booking' : 'Staff Rejected Payment & Cancelled Booking');
         auditLog(
-            $isAdminActor ? 'Rejected Payment' : 'Staff Rejected Payment',
+            $auditAction,
             $moduleTag,
-            "Payment #$payId for Booking #{$pay['booking_code']} rejected by $actorShort"
+            "Payment #$payId for Booking #{$pay['booking_code']} marked {$targetPayStatus} by $actorShort." . ($bookingCancelled ? " Parent booking cancelled and room dates released. Reason: {$cancelReason}" : " Reason: {$cancelReason}")
         );
+
         return [
             'ok' => true,
             'flash_type' => 'warning',
-            'message' => "Payment #$payId for Booking #{$pay['booking_code']} has been marked as rejected."
+            'booking_cancelled' => $bookingCancelled,
+            'message' => $bookingCancelled
+                ? "Payment #$payId and Booking #{$pay['booking_code']} have been cancelled. The room dates ({$dateRangeLabel}) are now open for other guests."
+                : "Payment #$payId for Booking #{$pay['booking_code']} has been marked as {$targetPayStatus}."
         ];
     } catch (\Throwable $e) {
         if ($startedTx && $pdo->inTransaction()) {

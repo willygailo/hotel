@@ -350,24 +350,35 @@ $currentKyc = isLoggedIn() ? getUserKycStatus(currentUserId()) : null;
                 <?php endforeach; ?>
               </div>
 
-              <div class="room-card-footer">
+              <div class="room-card-footer" style="gap:8px;flex-wrap:wrap;">
                 <div>
                   <div class="room-price-main"><?= formatCurrency($r['price_per_night']) ?></div>
                   <div class="room-price-sub"><?= $isDorm ? 'per bed / night' : 'per night (overnight)' ?></div>
                 </div>
-                <?php if (isLoggedIn() && empty($currentKyc['is_verified'])): ?>
-                  <a href="user/profile.php" class="btn btn-sm" style="background:rgba(234,179,8,0.15);color:#fde047;border:1px solid rgba(234,179,8,0.35);" title="You must verify your ID before booking">
-                    <i class="fa-solid fa-id-card"></i> Verify ID to Book
-                  </a>
-                <?php elseif (!isLoggedIn()): ?>
-                  <a href="auth/welcome.php?redirect=<?= urlencode('user/booking.php?room_id='.$r['id'].$bookQueryExtra) ?>" class="btn btn-gold btn-sm" title="Create an account or log in first to book">
-                    Select &amp; Book
-                  </a>
-                <?php else: ?>
-                  <a href="user/booking.php?room_id=<?= $r['id'].$bookQueryExtra ?>" class="btn btn-gold btn-sm">
-                    Select &amp; Book
-                  </a>
-                <?php endif; ?>
+                <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                  <?php $roomActiveCnt = count($allBookingsMap[(int)$r['id']] ?? []); ?>
+                  <button type="button"
+                          class="btn btn-ghost btn-sm"
+                          onclick="openRoomBookersModal(<?= (int)$r['id'] ?>)"
+                          title="See who booked this room and the booked dates"
+                          style="border:1px solid rgba(201,168,76,0.35);font-size:0.76rem;padding:6px 10px;">
+                    <i class="fa-solid fa-calendar-days" style="color:var(--gold);"></i>
+                    <?= $roomActiveCnt > 0 ? "Who Booked ({$roomActiveCnt})" : 'View Schedule' ?>
+                  </button>
+                  <?php if (isLoggedIn() && empty($currentKyc['is_verified'])): ?>
+                    <a href="user/profile.php" class="btn btn-sm" style="background:rgba(234,179,8,0.15);color:#fde047;border:1px solid rgba(234,179,8,0.35);" title="You must verify your ID before booking">
+                      <i class="fa-solid fa-id-card"></i> Verify ID to Book
+                    </a>
+                  <?php elseif (!isLoggedIn()): ?>
+                    <a href="auth/welcome.php?redirect=<?= urlencode('user/booking.php?room_id='.$r['id'].$bookQueryExtra) ?>" class="btn btn-gold btn-sm" title="Create an account or log in first to book">
+                      Select &amp; Book
+                    </a>
+                  <?php else: ?>
+                    <a href="user/booking.php?room_id=<?= $r['id'].$bookQueryExtra ?>" class="btn btn-gold btn-sm">
+                      Select &amp; Book
+                    </a>
+                  <?php endif; ?>
+                </div>
               </div>
             </div>
           </div>
@@ -430,6 +441,10 @@ $currentKyc = isLoggedIn() ? getUserKycStatus(currentUserId()) : null;
 <?php 
 require_once __DIR__ . '/../components/central-nav.php'; 
 renderCentralNav('rooms');
+?>
+<?php
+require_once __DIR__ . '/../components/room-bookings-modal.php';
+renderPublicRoomBookingsModal($rooms, $allBookingsMap);
 ?>
 <?php require_once __DIR__ . '/../components/ai-chatbot.php'; ?>
 <script defer src="<?= h(assetUrl('js/core.js')) ?>"></script>

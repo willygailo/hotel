@@ -74,13 +74,13 @@ $checkOutTimeLabel = date('g:i A', strtotime('2000-01-01 ' . getSetting('check_o
         <a href="my-bookings.php" class="btn btn-ghost btn-sm"><i class="fa-solid fa-arrow-left"></i> Back to My Bookings</a>
       </div>
 
-      <div class="glass-card booking-form-card" style="max-width:760px;">
+      <div class="glass-card booking-form-card" style="max-width:760px;" data-booking-id="<?= (int)$booking['id'] ?>" data-booking-status="<?= h($booking['status']) ?>">
         <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:16px;margin-bottom:24px;">
           <div>
             <h2 style="font-family:var(--font-serif);font-size:1.6rem;color:#fff;">Booking Voucher</h2>
             <div style="font-size:0.85rem;color:var(--text-muted);">Reference: <strong>#<?= h($booking['booking_code']) ?></strong></div>
           </div>
-          <div><?= statusBadge($booking['status']) ?></div>
+          <div data-booking-status-slot style="text-align:right;"><?= statusBadge($booking['status']) ?></div>
         </div>
 
         <?php

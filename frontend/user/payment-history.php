@@ -9,7 +9,7 @@ releaseReadOnlySession();
 
 $userId = currentUserId();
 $payments = dbRows("
-    SELECT p.*, b.booking_code, r.name as room_name 
+    SELECT p.*, b.booking_code, b.status AS booking_status, b.cancelled_reason, r.name as room_name 
     FROM payments p 
     JOIN bookings b ON p.booking_id = b.id 
     JOIN rooms r ON b.room_id = r.id 
@@ -95,7 +95,14 @@ $payments = dbRows("
                           </div>
                         <?php endif; ?>
                       </td>
-                      <td><?= statusBadge($pay['status']) ?></td>
+                      <td>
+                        <?= statusBadge($pay['status']) ?>
+                        <?php if (in_array($pay['status'], ['rejected', 'refunded'], true) && (!empty($pay['cancelled_reason']) || !empty($pay['notes']))): ?>
+                          <div style="font-size:0.72rem;color:#fca5a5;margin-top:4px;max-width:220px;line-height:1.35;">
+                            <?= h($pay['cancelled_reason'] ?: $pay['notes']) ?>
+                          </div>
+                        <?php endif; ?>
+                      </td>
                       <td>
                         <?php if ($pay['proof_image']): ?>
                           <a href="<?= getUploadUrl($pay['proof_image']) ?>" target="_blank" class="btn btn-gold btn-sm" style="padding:4px 10px;font-size:0.75rem;">
@@ -129,8 +136,13 @@ $payments = dbRows("
                         <?= h($pay['room_name']) ?>
                       </div>
                     </div>
-                    <div>
+                    <div style="text-align:right;">
                       <?= statusBadge($pay['status']) ?>
+                      <?php if (in_array($pay['status'], ['rejected', 'refunded'], true) && (!empty($pay['cancelled_reason']) || !empty($pay['notes']))): ?>
+                        <div style="font-size:0.7rem;color:#fca5a5;margin-top:4px;max-width:170px;line-height:1.3;">
+                          <?= h($pay['cancelled_reason'] ?: $pay['notes']) ?>
+                        </div>
+                      <?php endif; ?>
                     </div>
                   </div>
 

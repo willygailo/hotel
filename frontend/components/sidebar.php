@@ -224,6 +224,12 @@ if (!function_exists('renderSidebar')) {
       })();
     </script>
   <?php endif; ?>
+  <?php if ($role === 'user'): ?>
+    <?php
+      require_once __DIR__ . '/user-live-alerts.php';
+      renderUserLiveBookingAlerts();
+    ?>
+  <?php endif; ?>
         <?php
     }
 }

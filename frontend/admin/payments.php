@@ -13,15 +13,16 @@ $page = max(1, (int)($_GET['page'] ?? 1));
 $perPage = 30;
 $offset = ($page - 1) * $perPage;
 
-// Handle verify / reject payment while preserving active filter & page
+// Handle verify / reject / cancel payment while preserving active filter & page
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_payment'])) {
     $token = $_POST[CSRF_TOKEN_NAME] ?? '';
     if (!verifyCsrfToken($token)) {
         setFlash('error', 'Invalid security token.');
     } else {
         $payId = (int)($_POST['payment_id'] ?? 0);
-        $act = $_POST['action_type'] ?? ''; // 'verify' or 'reject'
-        $res = processPaymentDecision($payId, $act, $adminId, 'Admin');
+        $act = $_POST['action_type'] ?? ''; // 'verify', 'reject', or 'cancel'
+        $cancelReason = trim((string)($_POST['cancel_reason'] ?? ''));
+        $res = processPaymentDecision($payId, $act, $adminId, 'Admin', $cancelReason);
         setFlash($res['flash_type'], $res['message']);
     }
     $redirectParams = [];
@@ -38,7 +39,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_payment'])) {
 
 $whereSql = '';
 $queryParams = [];
-if (in_array($statusFilter, ['pending', 'verified', 'rejected', 'refunded'], true)) {
+if ($statusFilter === 'rejected') {
+    $whereSql = "WHERE p.status IN ('rejected', 'refunded')";
+} elseif (in_array($statusFilter, ['pending', 'verified', 'refunded'], true)) {
     $whereSql = 'WHERE p.status = ?';
     $queryParams[] = $statusFilter;
 }
@@ -53,7 +56,7 @@ if ($page > $totalPages) {
 $limitSql = $isCsvExport ? '' : "LIMIT {$perPage} OFFSET {$offset}";
 
 $payments = dbRows("
-    SELECT p.*, b.booking_code, 
+    SELECT p.*, b.booking_code, b.status AS booking_status,
            u.first_name, u.middle_name, u.last_name, u.suffix, u.email, u.phone, u.address, u.location, u.avatar, u.id_type, u.id_number, u.id_document, u.profile_verified, 
            r.name as room_name,
            v.first_name as verifier_first_name, v.last_name as verifier_last_name, v.role as verifier_role
@@ -72,7 +75,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
     header('Content-Type: text/csv; charset=utf-8');
     header('Content-Disposition: attachment; filename="payments_export_' . date('Ymd_His') . '.csv"');
     $out = fopen('php://output', 'w');
-    fputcsv($out, ['Payment ID', 'Booking Code', 'Guest Name', 'Email', 'Room', 'Method', 'Amount (PHP)', 'Reference #', 'Status', 'Created At', 'Verified At']);
+    fputcsv($out, ['Payment ID', 'Booking Code', 'Guest Name', 'Email', 'Room', 'Method', 'Amount (PHP)', 'Reference #', 'Status', 'Processed By', 'Processor Role', 'Created At', 'Processed At']);
     $csvSafe = function (?string $v): string {
         $s = (string)$v;
         if ($s !== '' && in_array($s[0], ['=', '+', '-', '@', "\t", "\r"], true)) {
@@ -81,6 +84,8 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
         return $s;
     };
     foreach ($payments as $row) {
+        $vFull = trim(((string)($row['verifier_first_name'] ?? '')) . ' ' . ((string)($row['verifier_last_name'] ?? '')));
+        $vRoleLbl = !empty($row['verifier_role']) ? (($row['verifier_role'] === 'admin') ? 'Super Admin' : 'Frontdesk Staff') : '';
         fputcsv($out, [
             $row['id'],
             $csvSafe($row['booking_code']),
@@ -91,6 +96,8 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
             number_format((float)$row['amount'], 2, '.', ''),
             $csvSafe($row['reference_number']),
             $csvSafe($row['status']),
+            $csvSafe($vFull),
+            $csvSafe($vRoleLbl),
             $row['created_at'],
             $row['verified_at'] ?? ''
         ]);
@@ -135,7 +142,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
           <a href="payments.php?status=all" class="btn btn-sm <?= $statusFilter === 'all' ? 'btn-gold' : 'btn-ghost' ?>">All</a>
           <a href="payments.php?status=pending" class="btn btn-sm <?= $statusFilter === 'pending' ? 'btn-gold' : 'btn-ghost' ?>">Pending</a>
           <a href="payments.php?status=verified" class="btn btn-sm <?= $statusFilter === 'verified' ? 'btn-gold' : 'btn-ghost' ?>">Verified</a>
-          <a href="payments.php?status=rejected" class="btn btn-sm <?= $statusFilter === 'rejected' ? 'btn-gold' : 'btn-ghost' ?>">Rejected</a>
+          <a href="payments.php?status=rejected" class="btn btn-sm <?= $statusFilter === 'rejected' ? 'btn-gold' : 'btn-ghost' ?>">Rejected / Cancelled</a>
           <a href="payments.php?status=<?= urlencode($statusFilter) ?>&export=csv" class="btn btn-ghost btn-sm"><i class="fa-solid fa-file-csv"></i> Export CSV</a>
         </div>
       </div>
@@ -162,7 +169,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
                   <th>Amount</th>
                   <th>Ref # / Proof</th>
                   <th>Date &amp; Time Paid</th>
-                  <th>Status</th>
+                  <th>Status &amp; Approved By</th>
                   <th>Admin Action</th>
                 </tr>
               </thead>
@@ -221,42 +228,80 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
                         </div>
                         <?php if (!empty($pay['verified_at']) && $pay['status'] === 'verified'): ?>
                           <div style="font-size:0.7rem;color:#4ade80;margin-top:2px;">
-                            <i class="fa-solid fa-circle-check"></i> Verified: <?= formatDate($pay['verified_at'], 'M d, Y') ?>
+                            <i class="fa-solid fa-circle-check"></i> Approved: <?= formatDate($pay['verified_at'], 'M d, Y h:i A') ?>
+                          </div>
+                        <?php elseif (!empty($pay['verified_at']) && in_array($pay['status'], ['rejected', 'refunded'], true)): ?>
+                          <div style="font-size:0.7rem;color:#f87171;margin-top:2px;">
+                            <i class="fa-solid fa-ban"></i> Cancelled: <?= formatDate($pay['verified_at'], 'M d, Y h:i A') ?>
                           </div>
                         <?php endif; ?>
                       </td>
-                      <td class="col-nowrap"><?= statusBadge($pay['status']) ?></td>
                       <td class="col-nowrap">
+                        <div><?= statusBadge($pay['status']) ?></div>
+                        <?php
+                          $verifierFullName = trim(((string)($pay['verifier_first_name'] ?? '')) . ' ' . ((string)($pay['verifier_last_name'] ?? '')));
+                          $verifierRole = (string)($pay['verifier_role'] ?? '');
+                        ?>
+                        <?php if ($verifierFullName !== '' && $pay['status'] !== 'pending'): ?>
+                          <div style="margin-top:4px;">
+                            <?php if ($verifierRole === 'admin'): ?>
+                              <span class="badge" style="background:rgba(234,179,8,0.16);color:#fde047;border:1px solid rgba(234,179,8,0.35);font-size:0.68rem;padding:2px 7px;">
+                                <i class="fa-solid fa-crown"></i> Admin: <?= h($verifierFullName) ?>
+                              </span>
+                            <?php else: ?>
+                              <span class="badge" style="background:rgba(59,130,246,0.18);color:#60a5fa;border:1px solid rgba(59,130,246,0.4);font-size:0.68rem;padding:2px 7px;">
+                                <i class="fa-solid fa-user-tie"></i> Staff: <?= h($verifierFullName) ?>
+                              </span>
+                            <?php endif; ?>
+                          </div>
+                        <?php endif; ?>
+                      </td>
+                      <td class="col-nowrap">
+                        <?php
+                          $canCancelVerified = ($pay['status'] === 'verified' && !in_array((string)($pay['booking_status'] ?? ''), ['checked_out', 'cancelled', 'rejected'], true));
+                          $inspectorPayload = [
+                            'id' => $pay['id'],
+                            'guest' => formatFullName($pay),
+                            'email' => $pay['email'],
+                            'booking_code' => $pay['booking_code'],
+                            'booking_status' => $pay['booking_status'] ?? '',
+                            'room' => $pay['room_name'],
+                            'method' => strtoupper($pay['method']),
+                            'amount' => formatCurrency($pay['amount']),
+                            'ref_num' => $pay['reference_number'] ?: 'No Reference Number',
+                            'status' => $pay['status'],
+                            'can_cancel' => $canCancelVerified,
+                            'proof_url' => !empty($pay['proof_image']) ? getUploadUrl($pay['proof_image']) : '',
+                            'proof_raw' => $pay['proof_image'] ?: '',
+                            'notes' => $pay['notes'] ?: 'No additional notes provided.',
+                            'paid_at' => formatDate($pay['created_at'], 'F d, Y \a\t h:i:s A'),
+                            'verified_by' => $verifierFullName !== '' ? (($verifierRole === 'admin' ? 'Super Admin: ' : 'Frontdesk Staff: ') . $verifierFullName) : null,
+                            'verified_at' => !empty($pay['verified_at']) ? formatDate($pay['verified_at'], 'M d, Y \a\t h:i A') : null
+                          ];
+                        ?>
                         <div style="display:inline-flex;gap:6px;align-items:center;">
-                          <?php if ($pay['proof_image']): ?>
-                            <button type="button" class="btn btn-ghost btn-sm" onclick='openReceiptInspector(<?= json_encode([
-                              'id' => $pay['id'],
-                              'guest' => formatFullName($pay),
-                              'email' => $pay['email'],
-                              'booking_code' => $pay['booking_code'],
-                              'room' => $pay['room_name'],
-                              'method' => strtoupper($pay['method']),
-                              'amount' => formatCurrency($pay['amount']),
-                              'ref_num' => $pay['reference_number'] ?: 'No Reference Number',
-                              'status' => $pay['status'],
-                              'proof_url' => getUploadUrl($pay['proof_image']),
-                              'proof_raw' => $pay['proof_image'],
-                              'notes' => $pay['notes'] ?: 'No additional notes provided.',
-                              'paid_at' => formatDate($pay['created_at'], 'F d, Y \a\t h:i:s A'),
-                              'verified_by' => !empty($pay['verifier_first_name']) ? ((($pay['verifier_role'] ?? '') === 'admin' ? 'Super Admin: ' : 'Frontdesk Staff: ') . $pay['verifier_first_name'] . ' ' . ($pay['verifier_last_name'] ?? '')) : null,
-                              'verified_at' => !empty($pay['verified_at']) ? formatDate($pay['verified_at'], 'M d, Y \a\t h:i A') : null
-                            ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>)' title="Inspect & Verify Receipt" style="padding:4px 8px;font-size:0.75rem;">
-                              <i class="fa-solid fa-magnifying-glass-chart"></i> Inspect
-                            </button>
-                          <?php endif; ?>
+                          <button type="button" class="btn btn-ghost btn-sm" onclick='openReceiptInspector(<?= json_encode($inspectorPayload, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>)' title="Inspect Payment Details" style="padding:4px 8px;font-size:0.75rem;">
+                            <i class="fa-solid fa-magnifying-glass-chart"></i> Inspect
+                          </button>
 
                           <?php if ($pay['status'] === 'pending'): ?>
-                            <form action="payments.php?status=<?= urlencode($statusFilter) ?>&page=<?= $page ?>" method="POST" style="display:inline-flex;gap:4px;">
+                            <form action="payments.php?status=<?= urlencode($statusFilter) ?>&page=<?= $page ?>" method="POST" style="display:inline-flex;gap:4px;" onsubmit="return handleAdminPaymentAction(this, event)">
                               <?= csrfField() ?>
                               <input type="hidden" name="payment_id" value="<?= $pay['id'] ?>">
                               <input type="hidden" name="action_payment" value="1">
-                              <button type="submit" name="action_type" value="verify" class="btn btn-success btn-sm"><i class="fa-solid fa-check"></i></button>
-                              <button type="submit" name="action_type" value="reject" class="btn btn-danger btn-sm"><i class="fa-solid fa-xmark"></i></button>
+                              <input type="hidden" name="cancel_reason" value="">
+                              <button type="submit" name="action_type" value="verify" class="btn btn-success btn-sm" title="Approve Payment"><i class="fa-solid fa-check"></i></button>
+                              <button type="submit" name="action_type" value="reject" class="btn btn-danger btn-sm" title="Reject &amp; Cancel Booking"><i class="fa-solid fa-xmark"></i></button>
+                            </form>
+                          <?php elseif ($canCancelVerified): ?>
+                            <form action="payments.php?status=<?= urlencode($statusFilter) ?>&page=<?= $page ?>" method="POST" style="display:inline-flex;gap:4px;" onsubmit="return handleAdminPaymentAction(this, event)">
+                              <?= csrfField() ?>
+                              <input type="hidden" name="payment_id" value="<?= $pay['id'] ?>">
+                              <input type="hidden" name="action_payment" value="1">
+                              <input type="hidden" name="cancel_reason" value="">
+                              <button type="submit" name="action_type" value="cancel" class="btn btn-danger btn-sm" style="padding:4px 8px;font-size:0.72rem;" title="Cancel Payment &amp; Free Dates">
+                                <i class="fa-solid fa-ban"></i> Cancel
+                              </button>
                             </form>
                           <?php else: ?>
                             <span style="font-size:0.75rem;color:var(--text-muted);margin-left:4px;">Done</span>
@@ -370,18 +415,28 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
 
         <!-- Actions -->
         <div id="inspectorActionArea">
-          <form id="inspectorActionForm" action="payments.php?status=<?= urlencode($statusFilter) ?>&page=<?= $page ?>" method="POST" style="display:flex;gap:10px;">
+          <form id="inspectorActionForm" action="payments.php?status=<?= urlencode($statusFilter) ?>&page=<?= $page ?>" method="POST" style="display:flex;gap:10px;" onsubmit="return handleAdminPaymentAction(this, event)">
             <?= csrfField() ?>
             <input type="hidden" name="payment_id" id="inspectorPaymentId" value="">
             <input type="hidden" name="action_payment" value="1">
+            <input type="hidden" name="cancel_reason" value="">
             <button type="submit" name="action_type" value="verify" class="btn btn-success" style="flex:1;">
               <i class="fa-solid fa-check"></i> Approve &amp; Confirm Booking
             </button>
             <button type="submit" name="action_type" value="reject" class="btn btn-danger" style="flex:1;">
-              <i class="fa-solid fa-xmark"></i> Reject Receipt
+              <i class="fa-solid fa-xmark"></i> Reject &amp; Cancel Booking
             </button>
           </form>
           <div id="inspectorStatusNotice" style="display:none;text-align:center;color:#4ade80;background:rgba(34,197,94,0.1);border:1px solid rgba(34,197,94,0.25);border-radius:8px;padding:12px;font-size:0.85rem;font-weight:600;"></div>
+          <form id="inspectorCancelVerifiedForm" action="payments.php?status=<?= urlencode($statusFilter) ?>&page=<?= $page ?>" method="POST" style="display:none;margin-top:10px;" onsubmit="return handleAdminPaymentAction(this, event)">
+            <?= csrfField() ?>
+            <input type="hidden" name="payment_id" id="inspectorCancelPaymentId" value="">
+            <input type="hidden" name="action_payment" value="1">
+            <input type="hidden" name="cancel_reason" value="">
+            <button type="submit" name="action_type" value="cancel" class="btn btn-danger btn-block">
+              <i class="fa-solid fa-ban"></i> Cancel Payment &amp; Free Room Dates
+            </button>
+          </form>
         </div>
       </div>
     </div>
@@ -391,8 +446,25 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
 <script defer src="<?= h(assetUrl('js/core.js')) ?>"></script>
 <script defer src="<?= h(assetUrl('js/admin.js')) ?>"></script>
 <script>
+function handleAdminPaymentAction(form, ev) {
+  const submitter = ev && ev.submitter ? ev.submitter : null;
+  const act = submitter ? submitter.value : '';
+  const reasonInp = form.querySelector('input[name="cancel_reason"]');
+  if (act === 'reject' || act === 'cancel') {
+    const label = act === 'cancel'
+      ? 'Cancel this verified payment AND cancel the booking? The dates will immediately become available for other guests.\n\nEnter cancellation reason (optional):'
+      : 'Reject this payment AND cancel the pending booking so the room dates open up for other guests?\n\nEnter rejection/cancellation reason (optional):';
+    const r = prompt(label, '');
+    if (r === null) return false;
+    if (reasonInp) reasonInp.value = r.trim();
+  }
+  return true;
+}
+
 function openReceiptInspector(data) {
   document.getElementById('inspectorPaymentId').value = data.id;
+  const cancelPid = document.getElementById('inspectorCancelPaymentId');
+  if (cancelPid) cancelPid.value = data.id;
   document.getElementById('inspectorGuestName').textContent = data.guest + ' (' + data.email + ')';
   document.getElementById('inspectorBookingCode').textContent = '#' + data.booking_code;
   document.getElementById('inspectorRoomName').textContent = data.room;
@@ -431,6 +503,7 @@ function openReceiptInspector(data) {
   }
 
   const formEl = document.getElementById('inspectorActionForm');
+  const cancelVerifiedForm = document.getElementById('inspectorCancelVerifiedForm');
   const noticeEl = document.getElementById('inspectorStatusNotice');
   const safeEsc = (v) => (typeof escapeHtml === 'function')
     ? escapeHtml(v)
@@ -440,13 +513,18 @@ function openReceiptInspector(data) {
     if (data.verified_by) {
       verifierNotice = '<div style="margin-top:6px;font-size:0.8rem;color:#fde047;"><i class="fa-solid fa-user-check"></i> Processed by ' + safeEsc(data.verified_by) + (data.verified_at ? ' (' + safeEsc(data.verified_at) + ')' : '') + '</div>';
     }
-    noticeEl.innerHTML = '<i class="fa-solid fa-circle-check"></i> This payment has already been processed (' + safeEsc(String(data.status).toUpperCase()) + ').' + verifierNotice;
+    const statusLabel = data.status === 'refunded' ? 'CANCELLED / REFUNDED' : String(data.status).toUpperCase();
+    noticeEl.innerHTML = '<i class="fa-solid fa-circle-check"></i> This payment has already been processed (' + safeEsc(statusLabel) + ').' + verifierNotice;
     formEl.style.display = 'none';
     noticeEl.style.display = 'block';
+    if (cancelVerifiedForm) {
+      cancelVerifiedForm.style.display = data.can_cancel ? 'block' : 'none';
+    }
   } else {
     formEl.style.display = 'flex';
     noticeEl.style.display = 'none';
     noticeEl.innerHTML = '';
+    if (cancelVerifiedForm) cancelVerifiedForm.style.display = 'none';
   }
 
   const modal = document.getElementById('receiptInspectorModal');

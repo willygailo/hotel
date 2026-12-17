@@ -86,7 +86,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_booking'])) {
                     [$declineReason, $bookingId]
                 );
                 if ($updated > 0) {
-                    rejectPendingPaymentsForBooking($bookingId, 'Auto-rejected: booking declined by Frontdesk Staff');
+                    rejectPendingPaymentsForBooking($bookingId, 'Auto-rejected: booking declined by Frontdesk Staff', $staffId);
                     auditLog('Staff Rejected Booking', 'Staff Module', "Booking #{$bk['booking_code']} rejected by Staff ID $staffId. Reason: {$declineReason}");
                     createNotification(
                         (int)$bk['user_id'],
@@ -113,8 +113,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_payment'])) {
         setFlash('error', 'Invalid security token.');
     } else {
         $payId = (int)($_POST['payment_id'] ?? 0);
-        $act = $_POST['action_type'] ?? ''; // 'verify' or 'reject'
-        $res = processPaymentDecision($payId, $act, $staffId, 'Staff');
+        $act = $_POST['action_type'] ?? ''; // 'verify', 'reject', or 'cancel'
+        $cancelReason = trim((string)($_POST['cancel_reason'] ?? ''));
+        $res = processPaymentDecision($payId, $act, $staffId, 'Staff', $cancelReason);
         setFlash($res['flash_type'], $res['message']);
     }
     header("Location: dashboard.php" . $buildDashQs());
@@ -391,14 +392,15 @@ $pendingList = dbRows("
                         </div>
                       </td>
                       <td>
-                        <form action="dashboard.php<?= h($buildDashQs()) ?>" method="POST" style="display:inline-flex;gap:6px;">
+                        <form action="dashboard.php<?= h($buildDashQs()) ?>" method="POST" style="display:inline-flex;gap:6px;" onsubmit="return handleDashPayAction(this, event)">
                           <?= csrfField() ?>
                           <input type="hidden" name="payment_id" value="<?= (int)$pay['id'] ?>">
                           <input type="hidden" name="action_payment" value="1">
-                          <button type="submit" name="action_type" value="verify" class="btn btn-success btn-sm" onclick="return confirm('Confirm and approve this payment receipt?')">
+                          <input type="hidden" name="cancel_reason" value="">
+                          <button type="submit" name="action_type" value="verify" class="btn btn-success btn-sm">
                             <i class="fa-solid fa-check"></i> Approve
                           </button>
-                          <button type="submit" name="action_type" value="reject" class="btn btn-danger btn-sm" onclick="return confirm('Decline this payment receipt?')">
+                          <button type="submit" name="action_type" value="reject" class="btn btn-danger btn-sm">
                             <i class="fa-solid fa-xmark"></i> Decline
                           </button>
                         </form>
@@ -541,6 +543,20 @@ $pendingList = dbRows("
 <script defer src="<?= h(assetUrl('js/core.js')) ?>"></script>
 <script defer src="<?= h(assetUrl('js/staff.js')) ?>"></script>
 <script>
+function handleDashPayAction(form, ev) {
+  const act = ev && ev.submitter ? ev.submitter.value : '';
+  if (act === 'verify') {
+    return confirm('Confirm and approve this payment receipt?');
+  }
+  if (act === 'reject') {
+    const r = prompt('Decline this payment AND cancel the pending booking so the room dates open up for other guests?\n\nEnter reason (optional):', '');
+    if (r === null) return false;
+    const inp = form.querySelector('input[name="cancel_reason"]');
+    if (inp) inp.value = r.trim();
+  }
+  return true;
+}
+
 function loadStaffAiBriefing(forceRefresh = false) {
   const loading = document.getElementById('staffAiLoading');
   const content = document.getElementById('staffAiContent');

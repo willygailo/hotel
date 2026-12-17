@@ -7,6 +7,7 @@
 .env.*
 !.env.example
 LIVE_URL.txt
+LIVE_QR.png
 storage/.cred_vault.key
 storage/*.key
 *.pem

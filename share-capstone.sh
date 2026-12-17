@@ -50,14 +50,112 @@ resolve_php_bin() {
 
 detect_local_ip() {
     local ip=""
-    ip=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
-    if [ -z "$ip" ] && command -v ip &>/dev/null; then
+    # Prefer the active default-route interface (e.g. wlan0) over docker0/lxcbr0/tun0
+    if command -v ip &>/dev/null; then
         ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}' || true)
+    fi
+    if [ -z "$ip" ]; then
+        ip=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
     fi
     if [ -z "$ip" ] && command -v ip &>/dev/null; then
         ip=$(ip -4 addr show scope global 2>/dev/null | grep -oE 'inet [0-9]+(\.[0-9]+){3}' | awk '{print $2}' | head -n 1 || true)
     fi
     echo "${ip:-127.0.0.1}"
+}
+
+QR_PNG_FILE="$HOTEL_DIR/LIVE_QR.png"
+
+render_live_qr() {
+    local url="$1"
+    if [ -z "$url" ] || ! command -v qrencode &>/dev/null; then
+        return 0
+    fi
+
+    # Save crisp high-res PNG QR code (distortion-free fallback for any phone camera)
+    qrencode -o "$QR_PNG_FILE" -s 10 -m 4 -l M "$url" 2>/dev/null || true
+    chmod 666 "$QR_PNG_FILE" 2>/dev/null || true
+
+    echo "📱 Scan QR Code (Main Hotel Website):"
+    # ANSIUTF8 renders explicit black-on-white blocks on both dark and light terminals
+    qrencode -t ANSIUTF8 -l M -m 2 "$url" 2>/dev/null || qrencode -t UTF8 -l M -m 2 "$url"
+    if [ -f "$QR_PNG_FILE" ]; then
+        local qr_preview_url="http://localhost${BASE_PATH}/LIVE_QR.png"
+        [ "$TARGET_PORT" != "80" ] && qr_preview_url="http://localhost:${TARGET_PORT}${BASE_PATH}/LIVE_QR.png"
+        echo "🖼️  HD QR Image (Kung malabo sa terminal): $qr_preview_url"
+    fi
+}
+
+# Wait until a newly created Cloud Tunnel is registered, DNS-propagated, and serves HTTP 200/302
+# so phones never hit NXDOMAIN / 530 / 502 errors when scanning the QR code immediately.
+wait_for_tunnel_ready() {
+    local url="$1"
+    local engine="$2"
+    local test_url="${url}${BASE_PATH}/"
+    local host="${url#https://}"
+    host="${host#http://}"
+    host="${host%%/*}"
+
+    if [ "$engine" = "Cloudflare" ]; then
+        # 1. Wait for Cloudflare edge tunnel connection registration
+        local reg_ok=0
+        for _ in $(seq 1 12); do
+            if [ -f "$CF_LOG" ] && grep -q 'Registered tunnel connection' "$CF_LOG" 2>/dev/null; then
+                reg_ok=1
+                break
+            fi
+            if [ -n "$TUNNEL_PID" ] && ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
+                return 1
+            fi
+            sleep 1
+        done
+        if [ "$reg_ok" -ne 1 ]; then
+            return 1
+        fi
+
+        # 2. Wait for public DNS (1.1.1.1 / 8.8.8.8) BEFORE querying system DNS to avoid NXDOMAIN cache poisoning
+        local dns_ip=""
+        if command -v dig &>/dev/null; then
+            for _ in $(seq 1 15); do
+                dns_ip=$(dig +short "$host" @1.1.1.1 2>/dev/null | grep -E '^[0-9]+(\.[0-9]+){3}$' | head -n 1 || true)
+                if [ -z "$dns_ip" ]; then
+                    dns_ip=$(dig +short "$host" @8.8.8.8 2>/dev/null | grep -E '^[0-9]+(\.[0-9]+){3}$' | head -n 1 || true)
+                fi
+                [ -n "$dns_ip" ] && break
+                sleep 1
+            done
+        else
+            sleep 4
+        fi
+
+        # 3. Verify end-to-end HTTP 200/302 through Cloudflare edge
+        local code=""
+        for _ in $(seq 1 10); do
+            if [ -n "$dns_ip" ]; then
+                code=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 4 --max-time 7 --resolve "${host}:443:${dns_ip}" "$test_url" 2>/dev/null || true)
+            else
+                code=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 4 --max-time 7 "$test_url" 2>/dev/null || true)
+            fi
+            if [ "$code" = "200" ] || [ "$code" = "302" ]; then
+                return 0
+            fi
+            sleep 1
+        done
+        return 1
+    fi
+
+    if [ "$engine" = "Ngrok" ]; then
+        local code=""
+        for _ in $(seq 1 10); do
+            code=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 4 --max-time 7 -H "ngrok-skip-browser-warning: true" "$test_url" 2>/dev/null || true)
+            if [ "$code" = "200" ] || [ "$code" = "302" ]; then
+                return 0
+            fi
+            sleep 1
+        done
+        return 1
+    fi
+
+    return 0
 }
 
 # Sets global Web Server variables: WEB_ONLINE (0/1), TARGET_PORT, BASE_PATH, WEB_HTTP_CODE
@@ -238,12 +336,13 @@ fi
 if [ "$CMD_MODE" = "stop" ]; then
     echo "🛑 Isinasara ang lahat ng aktibong tunnels (Cloudflare / Ngrok)..."
     stop_active_tunnels
-    rm -f "$HOTEL_DIR/LIVE_URL.txt" 2>/dev/null || true
-    echo "✅ Nakasara na ang lahat ng live tunnels at nalinis na ang LIVE_URL.txt."
+    rm -f "$HOTEL_DIR/LIVE_URL.txt" "$QR_PNG_FILE" 2>/dev/null || true
+    echo "✅ Nakasara na ang lahat ng live tunnels at nalinis na ang LIVE_URL.txt at LIVE_QR.png."
     exit 0
 fi
 
 if [ "$CMD_MODE" = "status" ]; then
+    detect_web_endpoint >/dev/null 2>&1 || true
     if pgrep -f "cloudflared tunnel" &>/dev/null || pgrep -f "ngrok http" &>/dev/null; then
         ACTIVE_PID=$(cat "$PID_FILE" 2>/dev/null || pgrep -f "cloudflared tunnel|ngrok http" | head -n 1 || true)
         echo "🟢 May aktibong Cloud Tunnel na tumatakbo!${ACTIVE_PID:+ (PID: $ACTIVE_PID)}"
@@ -251,17 +350,22 @@ if [ "$CMD_MODE" = "status" ]; then
         if [ -f "$HOTEL_DIR/LIVE_URL.txt" ]; then
             cat "$HOTEL_DIR/LIVE_URL.txt"
             MAIN_SAVED=$(grep -m 1 'Main Website' "$HOTEL_DIR/LIVE_URL.txt" | awk '{print $NF}' || true)
-            if [ -n "$MAIN_SAVED" ] && command -v qrencode &>/dev/null; then
+            if [ -n "$MAIN_SAVED" ]; then
+                PROBE_CODE=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 4 --max-time 6 -H "ngrok-skip-browser-warning: true" "$MAIN_SAVED" 2>/dev/null || true)
+                if [ "$PROBE_CODE" = "200" ] || [ "$PROBE_CODE" = "302" ]; then
+                    echo "✅ Live Health Check: Verified Online (HTTP $PROBE_CODE)"
+                else
+                    echo "⚠️  Live Health Check: Unreachable ngayon (HTTP ${PROBE_CODE:-000}). Subukan: ./share-capstone.sh --restart"
+                fi
                 echo ""
-                echo "📱 Scan QR Code (Main Hotel Website):"
-                qrencode -t UTF8 "$MAIN_SAVED"
+                render_live_qr "$MAIN_SAVED"
             fi
         elif [ -f "$CF_LOG" ]; then
             ACTIVE_URL=$(grep -oE 'https://[-a-zA-Z0-9]+\.trycloudflare\.com' "$CF_LOG" | grep -v 'https://api\.trycloudflare\.com' | tail -n 1 || true)
             echo "URL: ${ACTIVE_URL:-unknown}"
         fi
     elif [ -f "$HOTEL_DIR/LIVE_URL.txt" ] && grep -q 'Local Wi-Fi / LAN' "$HOTEL_DIR/LIVE_URL.txt" 2>/dev/null; then
-        if detect_web_endpoint; then
+        if [ "$WEB_ONLINE" -eq 1 ]; then
             echo "🟢 Active sa Local Wi-Fi / LAN Mode (Web Server Online sa Port $TARGET_PORT)."
         else
             echo "🟡 May naka-save na Local Wi-Fi / LAN link, ngunit offline ang local Web Server."
@@ -269,10 +373,9 @@ if [ "$CMD_MODE" = "status" ]; then
         echo ""
         cat "$HOTEL_DIR/LIVE_URL.txt"
         MAIN_SAVED=$(grep -m 1 'Main Website' "$HOTEL_DIR/LIVE_URL.txt" | awk '{print $NF}' || true)
-        if [ -n "$MAIN_SAVED" ] && command -v qrencode &>/dev/null; then
+        if [ -n "$MAIN_SAVED" ]; then
             echo ""
-            echo "📱 Scan QR Code (Main Hotel Website):"
-            qrencode -t UTF8 "$MAIN_SAVED"
+            render_live_qr "$MAIN_SAVED"
         fi
     else
         echo "🔴 Walang tumatakbong live tunnel sa ngayon."
@@ -452,7 +555,7 @@ cleanup() {
         kill "$TUNNEL_PID" 2>/dev/null || true
     fi
     stop_active_tunnels
-    rm -f "$HOTEL_DIR/LIVE_URL.txt" 2>/dev/null || true
+    rm -f "$HOTEL_DIR/LIVE_URL.txt" "$QR_PNG_FILE" 2>/dev/null || true
     echo "✅ Sarado na ang live link. Salamat at tagumpay ang presentation!"
     exit 0
 }
@@ -505,12 +608,14 @@ locate_or_fetch_cloudflared() {
     echo "$bin"
 }
 
-# Option 1: Cloudflare Quick Tunnel
+# Option 1: Cloudflare Quick Tunnel (TCP HTTP/2 over 443 + 127.0.0.1 origin + DNS/HTTP readiness check)
 if [ "$ENGINE_PREF" = "auto" ] || [ "$ENGINE_PREF" = "cloudflare" ]; then
     CLOUDFLARED_BIN="$(locate_or_fetch_cloudflared)"
     if [ -n "$CLOUDFLARED_BIN" ]; then
-        echo "🌐 Ikinokonekta sa Internet via Secure High-Speed Cloudflare Tunnel (Port $TARGET_PORT)..."
-        nohup "$CLOUDFLARED_BIN" tunnel --url "http://localhost:$TARGET_PORT" \
+        echo "🌐 Ikinokonekta sa Internet via Secure High-Speed Cloudflare Tunnel (Port $TARGET_PORT, HTTP/2)..."
+        nohup "$CLOUDFLARED_BIN" tunnel --url "http://127.0.0.1:$TARGET_PORT" \
+            --protocol http2 \
+            --no-autoupdate \
             --proxy-keepalive-connections 100 \
             --proxy-keepalive-timeout 90s \
             --proxy-tcp-keepalive 30s \
@@ -532,7 +637,16 @@ if [ "$ENGINE_PREF" = "auto" ] || [ "$ENGINE_PREF" = "cloudflare" ]; then
             sleep 1
         done
 
-        if [ -z "$TUNNEL_URL" ]; then
+        if [ -n "$TUNNEL_URL" ]; then
+            echo "⏳ Sinusuri ang Cloudflare DNS at live reachability bago ipakita ang QR code..."
+            if ! wait_for_tunnel_ready "$TUNNEL_URL" "Cloudflare"; then
+                echo "⚠️  Hindi pa ma-reach ang Cloudflare Quick Tunnel URL ($TUNNEL_URL). Lilipat sa fallback..."
+                kill "$TUNNEL_PID" 2>/dev/null || true
+                TUNNEL_PID=""
+                TUNNEL_URL=""
+                TUNNEL_ENGINE=""
+            fi
+        else
             kill "$TUNNEL_PID" 2>/dev/null || true
             TUNNEL_PID=""
             TUNNEL_ENGINE=""
@@ -544,7 +658,7 @@ fi
 if [ -z "$TUNNEL_URL" ] && { [ "$ENGINE_PREF" = "auto" ] || [ "$ENGINE_PREF" = "ngrok" ]; }; then
     if command -v ngrok &>/dev/null; then
         echo "⚡ Kumokonekta sa Ngrok Tunnel (Port $TARGET_PORT)..."
-        nohup ngrok http "$TARGET_PORT" --log=stdout </dev/null > "$NGROK_LOG" 2>&1 &
+        nohup ngrok http "127.0.0.1:$TARGET_PORT" --log=stdout </dev/null > "$NGROK_LOG" 2>&1 &
         TUNNEL_PID=$!
         TUNNEL_ENGINE="Ngrok"
 
@@ -564,7 +678,16 @@ if [ -z "$TUNNEL_URL" ] && { [ "$ENGINE_PREF" = "auto" ] || [ "$ENGINE_PREF" = "
             sleep 1
         done
 
-        if [ -z "$TUNNEL_URL" ]; then
+        if [ -n "$TUNNEL_URL" ]; then
+            echo "⏳ Sinusuri ang Ngrok live reachability bago ipakita ang QR code..."
+            if ! wait_for_tunnel_ready "$TUNNEL_URL" "Ngrok"; then
+                echo "⚠️  Hindi ma-reach ang Ngrok URL ($TUNNEL_URL). Lilipat sa fallback..."
+                kill "$TUNNEL_PID" 2>/dev/null || true
+                TUNNEL_PID=""
+                TUNNEL_URL=""
+                TUNNEL_ENGINE=""
+            fi
+        else
             kill "$TUNNEL_PID" 2>/dev/null || true
             TUNNEL_PID=""
             TUNNEL_ENGINE=""
@@ -634,11 +757,15 @@ if [ "$LOCAL_IP" != "127.0.0.1" ]; then
     echo ""
 fi
 
-# Print QR code for Main Hotel Website if qrencode is installed
-if command -v qrencode &>/dev/null; then
-    echo "📱 Scan QR Code (Main Hotel Website):"
-    qrencode -t UTF8 "$MAIN_LINK"
+if [ "$TUNNEL_ENGINE" = "Local Wi-Fi / LAN" ]; then
+    if command -v systemctl &>/dev/null && systemctl is-active --quiet ufw 2>/dev/null; then
+        echo "⚠️  Paalala (LAN Mode): Aktibo ang UFW Firewall. Kung hindi makakonekta ang cellphone sa Wi-Fi, patakbuhin: sudo ufw allow ${TARGET_PORT}/tcp"
+        echo ""
+    fi
 fi
+
+# Print verified, high-contrast QR code (ANSIUTF8 + HD LIVE_QR.png) for Main Hotel Website
+render_live_qr "$MAIN_LINK"
 
 echo "============================================================"
 
